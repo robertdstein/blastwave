@@ -8,7 +8,9 @@ import typing
 import pyarrow as pa
 from pydantic import BaseModel
 
-PYDANTIC_TO_ARROW = {
+# Keyed by annotation, which pydantic gives as a type expression rather than a
+# type, so it can also be a union or a generic alias like `float | None`
+PYDANTIC_TO_ARROW: dict[object, pa.DataType] = {
     float: pa.float64(),
     int: pa.int64(),
     str: pa.string(),
