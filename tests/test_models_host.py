@@ -13,6 +13,7 @@ from blastwave.models.host import (
     MAX_HOST_OFFSET,
     MIN_HOST_OFFSET,
     get_offset,
+    get_redshift_error,
     is_within_max_offset,
     known_galactic,
 )
@@ -303,6 +304,31 @@ class TestHostOffsetLimits(unittest.TestCase):
 
     def test_floor_is_below_the_foreground_limit(self):
         self.assertLessEqual(MIN_HOST_OFFSET, MAX_HOST_OFFSET)
+
+
+class TestHostRedshiftError(unittest.TestCase):
+    """
+    Tests for reading the redshift uncertainty of a crossmatch
+    """
+
+    def test_ned_uncertainty_read(self):
+        self.assertEqual(get_redshift_error({"z": 0.1, "z_unc": 0.002}), 0.002)
+
+    def test_desi_uncertainty_read(self):
+        self.assertEqual(get_redshift_error({"z": 0.1, "zerr": 0.003}), 0.003)
+
+    def test_missing_uncertainty_is_none(self):
+        self.assertIsNone(get_redshift_error({"z": 0.1}))
+
+    def test_zero_uncertainty_kept(self):
+        self.assertEqual(get_redshift_error({"z": 0.1, "zerr": 0.0}), 0.0)
+
+    def test_host_takes_desi_uncertainty(self):
+        host = Host.from_crossmatches(
+            {"DESI_DR1": [{"distance_arcsec": 0.3, "z": 0.1, "zerr": 0.004}]}
+        )
+        self.assertEqual(host.redshift, 0.1)
+        self.assertEqual(host.redshift_error, 0.004)
 
 
 if __name__ == "__main__":

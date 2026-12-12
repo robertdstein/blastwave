@@ -20,6 +20,9 @@ HOST_CATALOGS = ["NED", "DESI_DR1", "LSPSC", "PS1_DR2"]
 # A galactic match is only taken as a host within this offset, in arcseconds
 MAX_GALACTIC_OFFSET = 1.0
 
+# Fields giving the uncertainty on the redshift of a crossmatch
+REDSHIFT_ERROR_KEYS = ["z_unc", "zerr"]
+
 # A match within this offset is always taken as a host, in arcseconds
 MIN_HOST_OFFSET = 1.0
 
@@ -42,6 +45,24 @@ def get_offset(match: dict) -> float:
     """
     offset = match.get("distance_arcsec")
     return float(offset) if offset is not None else float("inf")
+
+
+def get_redshift_error(match: dict) -> float | None:
+    """
+    Get the uncertainty on the redshift of a crossmatch
+
+    The catalogs name the field differently, so each is tried in turn.
+
+    :param match: Crossmatch record
+    :return: Uncertainty on the redshift, or None if the match has none
+    """
+    for key in REDSHIFT_ERROR_KEYS:
+        error = match.get(key)
+
+        if error is not None:
+            return float(error)
+
+    return None
 
 
 def known_galactic(match: dict) -> bool:
@@ -139,7 +160,7 @@ class Host(BaseModel):
 
             if "z" in match:
                 host.redshift = match["z"]
-                host.redshift_error = match.get("z_unc", None)
+                host.redshift_error = get_redshift_error(match)
                 tech = match.get("z_tech")
                 host.redshift_origin = f"{key}_{tech}" if tech else key
 
