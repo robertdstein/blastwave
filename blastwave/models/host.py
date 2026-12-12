@@ -13,11 +13,11 @@ logger = logging.getLogger(__name__)
 
 HOST_PREFIX = "host_"
 
-# Crossmatch catalogs searched for a host, in tiebreak order
+# Crossmatch catalogs searched for a host, in order of preference
 HOST_CATALOGS = ["NED", "DESI_DR1", "LSPSC", "PS1_DR2"]
 
-# A star is only taken as a host within this offset, in arcseconds
-MAX_STAR_OFFSET = 1.0
+# A galactic match is only taken as a host within this offset, in arcseconds
+MAX_GALACTIC_OFFSET = 1.0
 
 
 def get_offset(match: dict) -> float:
@@ -31,15 +31,15 @@ def get_offset(match: dict) -> float:
     return float(offset) if offset is not None else float("inf")
 
 
-def is_star(match: dict) -> bool:
+def known_galactic(match: dict) -> bool:
     """
-    Check whether a crossmatch is a star, by its redshift.
+    Check whether a crossmatch is a known galactic object, by its redshift.
 
     A zero or negative redshift is unphysical for a galaxy. A match with no
-    redshift at all is not classified, and so is not a star.
+    redshift at all is unclassified, rather than known to be galactic.
 
     :param match: Crossmatch record
-    :return: Boolean for whether the match is a star
+    :return: Boolean for whether the match is known to be galactic
     """
     redshift = match.get("z")
     return redshift is not None and redshift <= 0.0
@@ -63,11 +63,11 @@ class Host(BaseModel):
         cls, crossmatches: dict[str, list[dict]] | None
     ) -> "Host | None":
         """
-        Build a Host from the nearest crossmatch, ignoring distant stars.
+        Build a Host from the first catalog in HOST_CATALOGS with a match.
 
-        Matches across HOST_CATALOGS are ranked by offset, after dropping any
-        star further than MAX_STAR_OFFSET away. Ties are broken by the
-        HOST_CATALOGS order.
+        Within that catalog the nearest match wins. A known galactic match
+        further than MAX_GALACTIC_OFFSET away is dropped first, so a catalog
+        whose matches are all distant galactic objects is passed over.
 
         :param crossmatches: Dictionary of crossmatches, keyed by catalog
         :return: Host object, or None if no match survives
@@ -75,32 +75,36 @@ class Host(BaseModel):
         if not crossmatches:
             return None
 
-        candidates = [
-            (key, match)
-            for key in HOST_CATALOGS
-            for match in crossmatches.get(key, [])
-            if not (is_star(match) and get_offset(match) > MAX_STAR_OFFSET)
-        ]
+        for key in HOST_CATALOGS:
+            matches = [
+                match
+                for match in crossmatches.get(key, [])
+                if not (
+                    known_galactic(match) and get_offset(match) > MAX_GALACTIC_OFFSET
+                )
+            ]
 
-        if not candidates:
-            return None
+            if not matches:
+                continue
 
-        key, match = min(candidates, key=lambda candidate: get_offset(candidate[1]))
+            match = min(matches, key=get_offset)
 
-        host = cls(
-            ra=match.get("ra"),
-            dec=match.get("dec"),
-            offset=match.get("distance_arcsec"),
-            origin=key,
-        )
+            host = cls(
+                ra=match.get("ra"),
+                dec=match.get("dec"),
+                offset=match.get("distance_arcsec"),
+                origin=key,
+            )
 
-        if "z" in match:
-            host.redshift = match["z"]
-            host.redshift_error = match.get("z_unc", None)
-            tech = match.get("z_tech")
-            host.redshift_origin = f"{key}_{tech}" if tech else key
+            if "z" in match:
+                host.redshift = match["z"]
+                host.redshift_error = match.get("z_unc", None)
+                tech = match.get("z_tech")
+                host.redshift_origin = f"{key}_{tech}" if tech else key
 
-        return host
+            return host
+
+        return None
 
     def to_flat_dict(self, prefix: str = HOST_PREFIX) -> dict:
         """
