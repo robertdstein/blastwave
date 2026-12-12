@@ -266,7 +266,7 @@ class TestSourceFromLsst(unittest.TestCase):
                         "dec": 20.007,
                         "distance_arcsec": 0.8,
                         "z": 0.05,
-                        "z_unc": 0.001,
+                        "zerr": 0.001,
                         "z_tech": "spec",
                     }
                 ],

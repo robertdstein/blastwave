@@ -20,8 +20,12 @@ HOST_CATALOGS = ["NED", "DESI_DR1", "LSPSC", "PS1_DR2"]
 # A galactic match is only taken as a host within this offset, in arcseconds
 MAX_GALACTIC_OFFSET = 1.0
 
-# Fields giving the uncertainty on the redshift of a crossmatch
-REDSHIFT_ERROR_KEYS = ["z_unc", "zerr"]
+# Redshift field of each host catalog, and the field giving its uncertainty
+REDSHIFT_KEYS = {
+    "NED": ("z", "z_unc"),
+    "DESI_DR1": ("z", "zerr"),
+    "PS1_DR2": ("strm_z_phot", "strm_z_phot_err"),
+}
 
 # A match within this offset is always taken as a host, in arcseconds
 MIN_HOST_OFFSET = 1.0
@@ -47,22 +51,25 @@ def get_offset(match: dict) -> float:
     return float(offset) if offset is not None else float("inf")
 
 
-def get_redshift_error(match: dict) -> float | None:
+def get_redshift(match: dict, catalog: str) -> tuple[float | None, float | None]:
     """
-    Get the uncertainty on the redshift of a crossmatch
+    Get the redshift of a crossmatch, and its uncertainty
 
-    The catalogs name the field differently, so each is tried in turn.
+    Each catalog names both fields differently, and a catalog with no redshift
+    at all has no entry.
 
     :param match: Crossmatch record
-    :return: Uncertainty on the redshift, or None if the match has none
+    :param catalog: Name of the catalog the match comes from
+    :return: Redshift and its uncertainty, each None where there is none
     """
-    for key in REDSHIFT_ERROR_KEYS:
-        error = match.get(key)
+    keys = REDSHIFT_KEYS.get(catalog)
 
-        if error is not None:
-            return float(error)
+    if keys is None:
+        return None, None
 
-    return None
+    redshift_key, error_key = keys
+
+    return match.get(redshift_key), match.get(error_key)
 
 
 def known_galactic(match: dict) -> bool:
@@ -158,9 +165,11 @@ class Host(BaseModel):
                 origin=key,
             )
 
-            if "z" in match:
-                host.redshift = match["z"]
-                host.redshift_error = get_redshift_error(match)
+            redshift, redshift_error = get_redshift(match, key)
+
+            if redshift is not None:
+                host.redshift = redshift
+                host.redshift_error = redshift_error
                 tech = match.get("z_tech")
                 host.redshift_origin = f"{key}_{tech}" if tech else key
 

@@ -13,7 +13,7 @@ from blastwave.models.host import (
     MAX_HOST_OFFSET,
     MIN_HOST_OFFSET,
     get_offset,
-    get_redshift_error,
+    get_redshift,
     is_within_max_offset,
     known_galactic,
 )
@@ -55,7 +55,7 @@ class TestHostFromCrossmatches(unittest.TestCase):
                         "dec": 20.0,
                         "distance_arcsec": 0.8,
                         "z": 0.05,
-                        "z_unc": 0.001,
+                        "zerr": 0.001,
                         "z_tech": "spec",
                     }
                 ]
@@ -306,22 +306,32 @@ class TestHostOffsetLimits(unittest.TestCase):
         self.assertLessEqual(MIN_HOST_OFFSET, MAX_HOST_OFFSET)
 
 
-class TestHostRedshiftError(unittest.TestCase):
+class TestHostRedshift(unittest.TestCase):
     """
-    Tests for reading the redshift uncertainty of a crossmatch
+    Tests for reading the redshift of a crossmatch and its uncertainty
     """
 
-    def test_ned_uncertainty_read(self):
-        self.assertEqual(get_redshift_error({"z": 0.1, "z_unc": 0.002}), 0.002)
+    def test_ned_fields_read(self):
+        match = {"z": 0.1, "z_unc": 0.002}
+        self.assertEqual(get_redshift(match, "NED"), (0.1, 0.002))
 
-    def test_desi_uncertainty_read(self):
-        self.assertEqual(get_redshift_error({"z": 0.1, "zerr": 0.003}), 0.003)
+    def test_desi_fields_read(self):
+        match = {"z": 0.1, "zerr": 0.003}
+        self.assertEqual(get_redshift(match, "DESI_DR1"), (0.1, 0.003))
+
+    def test_ps1_fields_read(self):
+        match = {"strm_z_phot": 0.4, "strm_z_phot_err": 0.05}
+        self.assertEqual(get_redshift(match, "PS1_DR2"), (0.4, 0.05))
+
+    def test_catalog_without_a_redshift_gives_none(self):
+        match = {"z": 0.1, "zerr": 0.003}
+        self.assertEqual(get_redshift(match, "LSPSC"), (None, None))
 
     def test_missing_uncertainty_is_none(self):
-        self.assertIsNone(get_redshift_error({"z": 0.1}))
+        self.assertEqual(get_redshift({"z": 0.1}, "NED"), (0.1, None))
 
     def test_zero_uncertainty_kept(self):
-        self.assertEqual(get_redshift_error({"z": 0.1, "zerr": 0.0}), 0.0)
+        self.assertEqual(get_redshift({"z": 0.1, "zerr": 0.0}, "DESI_DR1"), (0.1, 0.0))
 
     def test_host_takes_desi_uncertainty(self):
         host = Host.from_crossmatches(
