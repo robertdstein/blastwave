@@ -16,6 +16,7 @@ from blastwave.models.host import (
     is_within_max_offset,
     known_galactic,
 )
+from blastwave.utils.cosmology import get_kpc_per_arcsec
 
 
 class TestHostFromCrossmatches(unittest.TestCase):
@@ -267,27 +268,27 @@ class TestHostOffsetLimits(unittest.TestCase):
         self.assertTrue(is_within_max_offset(match))
 
     def test_galaxy_beyond_max_projected_separation_dropped(self):
-        match = {
-            "distance_arcsec": 1.5,
-            "z": 0.5,
-            "distance_kpc": MAX_HOST_DIST_KPC + 5.0,
-        }
-        self.assertFalse(is_within_max_offset(match))
+        offset = 1.1 * MAX_HOST_DIST_KPC / get_kpc_per_arcsec(0.5)
+        self.assertFalse(is_within_max_offset({"distance_arcsec": offset, "z": 0.5}))
 
     def test_galaxy_within_max_projected_separation_kept(self):
-        match = {"distance_arcsec": 1.5, "z": 0.5, "distance_kpc": 5.0}
-        self.assertTrue(is_within_max_offset(match))
+        offset = 0.9 * MAX_HOST_DIST_KPC / get_kpc_per_arcsec(0.5)
+        self.assertTrue(is_within_max_offset({"distance_arcsec": offset, "z": 0.5}))
 
-    def test_galaxy_without_projected_separation_kept(self):
-        match = {"distance_arcsec": 9.0, "z": 0.05}
-        self.assertTrue(is_within_max_offset(match))
+    def test_distant_galaxy_kept_at_low_redshift(self):
+        # 9 arcseconds is under 10 kpc at this redshift
+        self.assertTrue(is_within_max_offset({"distance_arcsec": 9.0, "z": 0.05}))
+
+    def test_same_offset_cut_at_high_redshift(self):
+        # the same offset is far further at a higher redshift
+        self.assertFalse(is_within_max_offset({"distance_arcsec": 9.0, "z": 0.5}))
 
     def test_match_without_redshift_kept(self):
         self.assertTrue(is_within_max_offset({"distance_arcsec": 9.0}))
 
-    def test_unmeasured_projected_separation_ignored(self):
-        # the catalogs use -1. where there is no projected separation
-        match = {"distance_arcsec": 9.0, "z": 0.05, "distance_kpc": -1.0}
+    def test_catalog_projected_separation_not_used(self):
+        # the catalogs give a linear approximation, so the offset is converted
+        match = {"distance_arcsec": 1.5, "z": 0.5, "distance_kpc": 500.0}
         self.assertTrue(is_within_max_offset(match))
 
     def test_distant_foreground_match_passed_over(self):

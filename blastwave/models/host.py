@@ -8,6 +8,7 @@ import pyarrow as pa
 from pydantic import BaseModel
 
 from blastwave.models.parquet import pydantic_to_arrow_schema
+from blastwave.utils.cosmology import get_projected_distance
 
 logger = logging.getLogger(__name__)
 
@@ -61,9 +62,9 @@ def is_within_max_offset(match: dict) -> bool:
     """
     Check whether a crossmatch is close enough to be taken as a host.
 
-    A foreground match is cut on its angular offset, and a galaxy on its
-    projected separation where the catalog gives one. The closest matches
-    always count, as does a match with nothing to judge its distance by.
+    A foreground match is cut on its angular offset, and a galaxy on the
+    projected separation of that offset at its redshift. The closest matches
+    always count, as does a match with no redshift to judge its distance by.
 
     :param match: Crossmatch record
     :return: Boolean for whether the match is close enough
@@ -75,15 +76,13 @@ def is_within_max_offset(match: dict) -> bool:
 
     redshift = match.get("z")
 
-    if redshift is not None and redshift < MIN_GALAXY_REDSHIFT:
+    if redshift is None:
+        return True
+
+    if redshift < MIN_GALAXY_REDSHIFT:
         return offset < MAX_HOST_OFFSET
 
-    distance = match.get("distance_kpc")
-
-    if distance is not None and distance > 0.0:
-        return float(distance) < MAX_HOST_DIST_KPC
-
-    return True
+    return get_projected_distance(redshift, offset) < MAX_HOST_DIST_KPC
 
 
 class Host(BaseModel):

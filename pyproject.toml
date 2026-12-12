@@ -31,6 +31,7 @@ classifiers = [
     'Operating System :: MacOS',
 ]
 dependencies = [
+    "astropy",
     "backoff",
     "python-dotenv",
     "babamul",
@@ -50,7 +51,6 @@ dev = [
     "autotyping",
     "mypy",
     "jupyter",
-    "astropy",
 ]
 
 [project.urls]
