@@ -174,16 +174,17 @@ class AlertClient(BOOMClient, ABC):
             # Should be zero or 1 for now
             for match in matches:
                 pos = match.pop("coordinates")["radec_geojson"]
-                sep = float(
-                    src_position.separation(
-                        SkyCoord(
-                            pos["coordinates"][0] + 180.0,
-                            pos["coordinates"][1],
-                            unit="deg",
-                        )
-                    ).arcsec
+                match_position = SkyCoord(
+                    pos["coordinates"][0] + 180.0,
+                    pos["coordinates"][1],
+                    unit="deg",
                 )
-                match["distance_arcsec"] = sep
+                # Record the match position, so it can be used as a host
+                match["ra"] = float(match_position.ra.deg)
+                match["dec"] = float(match_position.dec.deg)
+                match["distance_arcsec"] = float(
+                    src_position.separation(match_position).arcsec
+                )
 
             aux_data["cross_matches"][cat] = matches
         return aux_data

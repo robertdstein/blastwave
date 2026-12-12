@@ -210,6 +210,36 @@ class TestUpdateCrossmatches(unittest.TestCase):
         self.assertIn("NED", res["cross_matches"])
         self.assertIn("PS1_DR2", res["cross_matches"])
 
+    def test_records_match_position(self):
+        client = ZTFClient()
+        aux_data = {
+            "candidate": {"ra": 150.0, "dec": 20.0},
+            "cross_matches": {},
+        }
+
+        def fake_cone_search(ra, dec, catalog=None, limit=1):
+            if catalog == "LSPSC":
+                return [
+                    {
+                        "coordinates": {
+                            "radec_geojson": {
+                                "coordinates": [ra - 180.0 + 0.001, dec + 0.002]
+                            }
+                        },
+                        "name": "host1",
+                    }
+                ]
+            return []
+
+        with mock.patch.object(client, "cone_search", side_effect=fake_cone_search):
+            res = client.update_crossmatches(aux_data)
+
+        match = res["cross_matches"]["LSPSC"][0]
+        # the geojson position is decoded back into ra/dec, for use as a host
+        self.assertAlmostEqual(match["ra"], 150.001, places=6)
+        self.assertAlmostEqual(match["dec"], 20.002, places=6)
+        self.assertGreater(match["distance_arcsec"], 0.0)
+
     def test_missing_cross_matches_key_is_initialised(self):
         client = ZTFClient()
         aux_data = {"candidate": {"ra": 150.0, "dec": 20.0}}

@@ -13,6 +13,7 @@ import pyarrow.parquet as pq
 from matplotlib import pyplot as plt
 from pydantic import BaseModel, computed_field
 
+from blastwave.models.host import HOST_PREFIX, Host
 from blastwave.models.observation import Observation
 from blastwave.models.parquet import pydantic_to_arrow_schema
 from blastwave.utils import (
@@ -46,13 +47,48 @@ class Source(BaseModel):
     tns_name: str | None = None
     ra: float
     dec: float
-    offset: float | None
-    host_origin: str | None
-    redshift: float | None = None
-    redshift_error: float | None = None
-    redshift_origin: str | None = None
+    host: Host | None = None
+    source_redshift: float | None = None
+    source_redshift_error: float | None = None
+    source_redshift_origin: str | None = None
     photometry: list[Observation]
     crossmatches: dict[str, list[dict]] | None = None
+
+    @computed_field
+    @property
+    def redshift(self) -> float | None:
+        """
+        Get redshift, preferring the source redshift over the host redshift
+
+        :return: Redshift of the source if known, else that of its host
+        """
+        if self.source_redshift is not None:
+            return self.source_redshift
+        return self.host.redshift if self.host else None
+
+    @computed_field
+    @property
+    def redshift_error(self) -> float | None:
+        """
+        Get the error on the redshift reported by `redshift`
+
+        :return: Error on the source redshift if known, else that of its host
+        """
+        if self.source_redshift is not None:
+            return self.source_redshift_error
+        return self.host.redshift_error if self.host else None
+
+    @computed_field
+    @property
+    def redshift_origin(self) -> str | None:
+        """
+        Get the origin of the redshift reported by `redshift`
+
+        :return: Origin of the source redshift if known, else that of its host
+        """
+        if self.source_redshift is not None:
+            return self.source_redshift_origin
+        return self.host.redshift_origin if self.host else None
 
     @computed_field
     @property
@@ -199,12 +235,20 @@ class Source(BaseModel):
     @classmethod
     def get_arrow_schema(cls, include_computed: bool = False) -> pa.Schema:
         """
-        Function to return Arrow schema
+        Function to return Arrow schema, with the host flattened into columns
 
         :param include_computed: Include computed fields from pydantic
         :return: Schema
         """
-        return pydantic_to_arrow_schema(cls, include_computed=include_computed)
+        schema = pydantic_to_arrow_schema(cls, include_computed=include_computed)
+
+        # Store the host as flat columns, rather than a nested struct
+        index = schema.get_field_index("host")
+        schema = schema.remove(index)
+        for i, field in enumerate(Host.get_arrow_schema()):
+            schema = schema.insert(index + i, field)
+
+        return schema
 
     @classmethod
     def from_lsst(cls, full_data: dict, photometry_df: pd.DataFrame) -> "Source":
@@ -227,40 +271,18 @@ class Source(BaseModel):
             Observation(**row) for row in photometry_df.to_dict(orient="records")
         ]
 
-        # Add in something
-        offset = None
-        offset_origin = None
-        redshift = None
-        redshift_error = None
-        redshift_origin = None
-
         crossmatches = full_data["cross_matches"]
-        for key in ["NED", "DESI_DR1", "LSPSC", "PS1_DR2"]:
-            if key in crossmatches:
-                if len(crossmatches[key]) > 0:
-                    match = crossmatches[key][0]
-                    offset = match["distance_arcsec"]
-                    offset_origin = key
-                    if "z" in match:
-                        redshift = match["z"]
-                        redshift_error = match.get("z_unc", None)
-                        redshift_origin = f"{key}_{match['z_tech']}"
-                    break
 
         return cls(
             objectid=object_id,
             lsstid=object_id,
             ztfid=ztf_id,
             photometry=photometry,
-            offset=offset,
-            host_origin=offset_origin,
+            host=Host.from_crossmatches(crossmatches),
             ra=full_data["candidate"]["ra"],
             dec=full_data["candidate"]["dec"],
             jd=full_data["candidate"]["jd"],
             crossmatches=crossmatches,
-            redshift=redshift,
-            redshift_error=redshift_error,
-            redshift_origin=redshift_origin,
         )
 
     @classmethod
@@ -283,17 +305,27 @@ class Source(BaseModel):
             Observation(**row) for row in photometry_df.to_dict(orient="records")
         ]
 
+        crossmatches = full_data["cross_matches"]
+
+        # ZTF gives distpsnr1 but not the PS1 position, which PS1_DR2 carries
+        ps1_matches = crossmatches.get("PS1_DR2") or []
+        ps1_match = ps1_matches[0] if len(ps1_matches) > 0 else {}
+
         return cls(
             objectid=object_id,
             lsstid=lsst_id,
             ztfid=object_id,
             photometry=photometry,
-            offset=full_data["candidate"]["distpsnr1"],
-            host_origin="PS1",
+            host=Host(
+                ra=ps1_match.get("ra"),
+                dec=ps1_match.get("dec"),
+                offset=full_data["candidate"]["distpsnr1"],
+                origin="PS1",
+            ),
             ra=full_data["candidate"]["ra"],
             dec=full_data["candidate"]["dec"],
             jd=full_data["candidate"]["jd"],
-            crossmatches=full_data["cross_matches"],
+            crossmatches=crossmatches,
         )
 
     def show_lightcurve(self, min_snr: float = 3.0) -> plt.Figure:
@@ -370,10 +402,12 @@ class Source(BaseModel):
         # Split out photometry and crossmatches
         del_cols = ["photometry", "crossmatches"]
 
-        # source metadata row
-        meta = pd.DataFrame(
-            [{k: v for k, v in self.model_dump().items() if k not in del_cols}]
-        )
+        # source metadata row, with the host flattened into columns
+        meta_row = {
+            k: v for k, v in self.model_dump().items() if k not in del_cols + ["host"]
+        }
+        meta_row.update((self.host or Host()).to_flat_dict())
+        meta = pd.DataFrame([meta_row])
 
         schema = Source.get_arrow_schema(include_computed=True)
         for field in del_cols:
@@ -422,8 +456,13 @@ class Source(BaseModel):
             Observation(**row) for row in photometry_df.to_dict(orient="records")
         ]
 
+        row = meta.iloc[0].to_dict()
+
         return cls(
-            **meta.iloc[0].to_dict(), photometry=photometry, crossmatches=crossmatches
+            **{k: v for k, v in row.items() if not k.startswith(HOST_PREFIX)},
+            host=Host.from_flat_dict(row),
+            photometry=photometry,
+            crossmatches=crossmatches,
         )
 
     # def to_archive(self):
@@ -447,6 +486,11 @@ class Source(BaseModel):
         :return: ZTF-style dictionary (like Kowalski)
         """
         res = self.model_dump()
+
+        # Flatten the host, so consumers see a flat candidate dict
+        res.pop("host", None)
+        res.update((self.host or Host()).to_flat_dict())
+
         cand = {key: val for key, val in res.items() if key not in ["photometry"]}
         res["candidate"] = cand
         res["objectId"] = self.objectid

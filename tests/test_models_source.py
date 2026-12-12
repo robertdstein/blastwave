@@ -16,7 +16,8 @@ matplotlib.use("Agg")
 
 from matplotlib import pyplot as plt
 
-from blastwave.models import Observation, Source
+from blastwave.models import Host, Observation, Source
+from blastwave.utils import get_source_path
 
 
 def make_obs(**overrides) -> dict:
@@ -45,8 +46,7 @@ def make_source(photometry_rows, **overrides) -> Source:
         lsstid=None,
         ra=150.0,
         dec=20.0,
-        offset=1.2,
-        host_origin="PS1",
+        host=Host(ra=150.001, dec=20.002, offset=1.2, origin="PS1"),
         crossmatches={"NED": []},
     )
     defaults.update(overrides)
@@ -196,7 +196,10 @@ class TestSourceFromZtf(unittest.TestCase):
             "objectId": "ZTF26aaonmha",
             "candidate": {"ra": 150.0, "dec": 20.0, "jd": 2460101.0, "distpsnr1": 0.5},
             "aliases": {"LSST": ["313853517419249797"]},
-            "cross_matches": {"NED": [], "PS1_DR2": []},
+            "cross_matches": {
+                "NED": [],
+                "PS1_DR2": [{"ra": 150.004, "dec": 20.005, "distance_arcsec": 0.6}],
+            },
         }
 
     def test_basic_fields(self):
@@ -204,8 +207,8 @@ class TestSourceFromZtf(unittest.TestCase):
         self.assertEqual(source.objectid, "ZTF26aaonmha")
         self.assertEqual(source.ztfid, "ZTF26aaonmha")
         self.assertEqual(source.lsstid, "313853517419249797")
-        self.assertEqual(source.offset, 0.5)
-        self.assertEqual(source.host_origin, "PS1")
+        self.assertEqual(source.host.offset, 0.5)
+        self.assertEqual(source.host.origin, "PS1")
         self.assertEqual(source.ra, 150.0)
         self.assertEqual(source.dec, 20.0)
         self.assertEqual(len(source.photometry), 2)
@@ -214,6 +217,21 @@ class TestSourceFromZtf(unittest.TestCase):
         self.full_data["aliases"] = {}
         source = Source.from_ztf(self.full_data, self.photometry_df)
         self.assertIsNone(source.lsstid)
+
+    def test_host_position_taken_from_ps1_crossmatch(self):
+        source = Source.from_ztf(self.full_data, self.photometry_df)
+        self.assertEqual(source.host.ra, 150.004)
+        self.assertEqual(source.host.dec, 20.005)
+        # the offset still comes from distpsnr1, not the crossmatch
+        self.assertEqual(source.host.offset, 0.5)
+
+    def test_host_position_none_without_ps1_crossmatch(self):
+        self.full_data["cross_matches"] = {"NED": [], "PS1_DR2": []}
+        source = Source.from_ztf(self.full_data, self.photometry_df)
+        self.assertIsNone(source.host.ra)
+        self.assertIsNone(source.host.dec)
+        self.assertEqual(source.host.offset, 0.5)
+        self.assertEqual(source.host.origin, "PS1")
 
 
 class TestSourceFromLsst(unittest.TestCase):
@@ -236,6 +254,8 @@ class TestSourceFromLsst(unittest.TestCase):
                 "NED": [],
                 "DESI_DR1": [
                     {
+                        "ra": 150.006,
+                        "dec": 20.007,
                         "distance_arcsec": 0.8,
                         "z": 0.05,
                         "z_unc": 0.001,
@@ -255,23 +275,78 @@ class TestSourceFromLsst(unittest.TestCase):
 
     def test_redshift_pulled_from_first_matching_crossmatch(self):
         source = Source.from_lsst(self.full_data, self.photometry_df)
-        self.assertEqual(source.offset, 0.8)
-        self.assertEqual(source.host_origin, "DESI_DR1")
+        self.assertEqual(source.host.offset, 0.8)
+        self.assertEqual(source.host.origin, "DESI_DR1")
+        self.assertEqual(source.host.redshift, 0.05)
+        self.assertEqual(source.host.redshift_error, 0.001)
+        self.assertEqual(source.host.redshift_origin, "DESI_DR1_spec")
+        # with no source redshift, the host redshift is reported
         self.assertEqual(source.redshift, 0.05)
         self.assertEqual(source.redshift_error, 0.001)
         self.assertEqual(source.redshift_origin, "DESI_DR1_spec")
 
-    def test_no_crossmatch_leaves_host_fields_none(self):
+    def test_host_position_recorded(self):
+        source = Source.from_lsst(self.full_data, self.photometry_df)
+        self.assertEqual(source.host.ra, 150.006)
+        self.assertEqual(source.host.dec, 20.007)
+
+    def test_no_crossmatch_leaves_host_none(self):
         self.full_data["cross_matches"] = {"NED": [], "LSPSC": []}
         source = Source.from_lsst(self.full_data, self.photometry_df)
-        self.assertIsNone(source.offset)
-        self.assertIsNone(source.host_origin)
+        self.assertIsNone(source.host)
         self.assertIsNone(source.redshift)
+        self.assertIsNone(source.redshift_error)
+        self.assertIsNone(source.redshift_origin)
 
     def test_missing_ztf_alias_is_none(self):
         self.full_data["aliases"] = {}
         source = Source.from_lsst(self.full_data, self.photometry_df)
         self.assertIsNone(source.ztfid)
+
+
+class TestSourceRedshift(unittest.TestCase):
+    """
+    Tests for the resolved redshift fields
+    """
+
+    def test_source_redshift_preferred_over_host(self):
+        source = make_source(
+            [],
+            host=Host(redshift=0.2, redshift_error=0.02, redshift_origin="NED_phot"),
+            source_redshift=0.1,
+            source_redshift_error=0.01,
+            source_redshift_origin="TNS_spec",
+        )
+        self.assertEqual(source.redshift, 0.1)
+        self.assertEqual(source.redshift_error, 0.01)
+        self.assertEqual(source.redshift_origin, "TNS_spec")
+
+    def test_host_redshift_used_when_source_redshift_missing(self):
+        source = make_source(
+            [],
+            host=Host(redshift=0.2, redshift_error=0.02, redshift_origin="NED_phot"),
+        )
+        self.assertEqual(source.redshift, 0.2)
+        self.assertEqual(source.redshift_error, 0.02)
+        self.assertEqual(source.redshift_origin, "NED_phot")
+
+    def test_none_when_neither_known(self):
+        source = make_source([], host=Host(origin="PS1"))
+        self.assertIsNone(source.redshift)
+        self.assertIsNone(source.redshift_error)
+        self.assertIsNone(source.redshift_origin)
+
+    def test_none_when_no_host(self):
+        source = make_source([], host=None)
+        self.assertIsNone(source.redshift)
+
+    def test_source_redshift_used_without_host(self):
+        source = make_source([], host=None, source_redshift=0.3)
+        self.assertEqual(source.redshift, 0.3)
+
+    def test_zero_source_redshift_is_not_treated_as_missing(self):
+        source = make_source([], host=Host(redshift=0.2), source_redshift=0.0)
+        self.assertEqual(source.redshift, 0.0)
 
 
 class TestSourceJsonRoundtrip(unittest.TestCase):
@@ -294,6 +369,7 @@ class TestSourceJsonRoundtrip(unittest.TestCase):
         self.assertEqual(restored.objectid, self.source.objectid)
         self.assertEqual(restored.ra, self.source.ra)
         self.assertEqual(restored.dec, self.source.dec)
+        self.assertEqual(restored.host, self.source.host)
 
     def test_trim_photometry_keeps_only_detections(self):
         data = json.loads(self.source.to_json(trim_photometry=True))
@@ -330,6 +406,14 @@ class TestSourceConvertToZtfStyle(unittest.TestCase):
         self.assertEqual(len(res["prv_candidates"]), 1)
         self.assertEqual(res["prv_candidates"][0]["jd"], 2460100.0)
 
+    def test_host_flattened_into_candidate(self):
+        source = make_source([make_obs(jd=2460100.0, band="g")])
+        res = source.convert_to_ztfstyle()
+        self.assertNotIn("host", res["candidate"])
+        self.assertEqual(res["candidate"]["host_ra"], 150.001)
+        self.assertEqual(res["candidate"]["host_dec"], 20.002)
+        self.assertEqual(res["candidate"]["host_origin"], "PS1")
+
 
 class TestSourceParquetRoundtrip(unittest.TestCase):
     """
@@ -352,6 +436,31 @@ class TestSourceParquetRoundtrip(unittest.TestCase):
         self.assertEqual(restored.dec, source.dec)
         self.assertEqual(len(restored.photometry), len(source.photometry))
         self.assertEqual(restored.crossmatches, {"NED": [{"name": "foo"}]})
+        self.assertEqual(restored.host, source.host)
+
+    def test_roundtrip_without_host(self):
+        rows = [make_obs(jd=2460100.0, magpsf=19.0, band="g")]
+        source = make_source(rows, host=None)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            source.to_parquet(base_path=tmp)
+            restored = Source.from_parquet(source.objectid, base_path=tmp)
+
+        self.assertIsNone(restored.host)
+
+    def test_resolved_redshift_written_as_column(self):
+        rows = [make_obs(jd=2460100.0, magpsf=19.0, band="g")]
+        source = make_source(
+            rows, host=Host(origin="NED", redshift=0.2), source_redshift=None
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            source.to_parquet(base_path=tmp)
+            meta = pd.read_parquet(get_source_path(source.objectid, tmp))
+
+        self.assertEqual(meta.iloc[0]["redshift"], 0.2)
+        self.assertEqual(meta.iloc[0]["host_redshift"], 0.2)
+        self.assertEqual(meta.iloc[0]["host_origin"], "NED")
 
     def test_trim_photometry_writes_only_detections(self):
         rows = [
