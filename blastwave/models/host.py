@@ -15,7 +15,7 @@ logger = logging.getLogger(__name__)
 HOST_PREFIX = "host_"
 
 # Crossmatch catalogs searched for a host, in order of preference
-HOST_CATALOGS = ["NED", "DESI_DR1", "LSDR10", "LSPSC", "PS1_DR2"]
+HOST_CATALOGS = ["NED", "DESI_DR1", "LSDR10", "PS1_DR2"]
 
 # A galactic match is only taken as a host within this offset, in arcseconds
 MAX_GALACTIC_OFFSET = 1.0

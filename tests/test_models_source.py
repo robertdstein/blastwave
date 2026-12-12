@@ -269,7 +269,6 @@ class TestSourceFromLsst(unittest.TestCase):
                         "zerr": 0.001,
                     }
                 ],
-                "LSPSC": [],
                 "PS1_DR2": [],
             },
         }
@@ -298,7 +297,7 @@ class TestSourceFromLsst(unittest.TestCase):
         self.assertEqual(source.host.dec, 20.007)
 
     def test_no_crossmatch_leaves_host_none(self):
-        self.full_data["cross_matches"] = {"NED": [], "LSPSC": []}
+        self.full_data["cross_matches"] = {"NED": [], "PS1_DR2": []}
         source = Source.from_lsst(self.full_data, self.photometry_df)
         self.assertIsNone(source.host)
         self.assertIsNone(source.redshift)

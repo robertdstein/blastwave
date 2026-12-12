@@ -31,12 +31,12 @@ class TestHostFromCrossmatches(unittest.TestCase):
         self.assertIsNone(Host.from_crossmatches({}))
 
     def test_none_when_all_catalogs_empty(self):
-        self.assertIsNone(Host.from_crossmatches({"NED": [], "LSPSC": []}))
+        self.assertIsNone(Host.from_crossmatches({"NED": [], "PS1_DR2": []}))
 
     def test_position_and_offset_recorded(self):
         host = Host.from_crossmatches(
             {
-                "LSPSC": [
+                "PS1_DR2": [
                     {"ra": 150.001, "dec": 20.002, "distance_arcsec": 1.4},
                 ]
             }
@@ -44,7 +44,7 @@ class TestHostFromCrossmatches(unittest.TestCase):
         self.assertEqual(host.ra, 150.001)
         self.assertEqual(host.dec, 20.002)
         self.assertEqual(host.offset, 1.4)
-        self.assertEqual(host.origin, "LSPSC")
+        self.assertEqual(host.origin, "PS1_DR2")
         self.assertIsNone(host.redshift)
 
     def test_redshift_recorded_when_present(self):
@@ -98,10 +98,10 @@ class TestHostFromCrossmatches(unittest.TestCase):
         host = Host.from_crossmatches(
             {
                 "NED": [],
-                "LSPSC": [{"distance_arcsec": 4.0}],
+                "PS1_DR2": [{"distance_arcsec": 4.0}],
             }
         )
-        self.assertEqual(host.origin, "LSPSC")
+        self.assertEqual(host.origin, "PS1_DR2")
 
     def test_match_without_offset_ranked_last(self):
         host = Host.from_crossmatches(
@@ -163,7 +163,7 @@ class TestHostGalacticRejection(unittest.TestCase):
         self.assertEqual(host.offset, 9.0)
 
     def test_distant_match_without_redshift_kept(self):
-        host = Host.from_crossmatches({"LSPSC": [{"distance_arcsec": 9.0}]})
+        host = Host.from_crossmatches({"PS1_DR2": [{"distance_arcsec": 9.0}]})
         self.assertEqual(host.offset, 9.0)
 
     def test_catalog_passed_over_when_all_matches_dropped(self):
@@ -295,10 +295,10 @@ class TestHostOffsetLimits(unittest.TestCase):
         host = Host.from_crossmatches(
             {
                 "DESI_DR1": [{"distance_arcsec": 25.0, "z": 0.0002}],
-                "LSPSC": [{"distance_arcsec": 0.3}],
+                "PS1_DR2": [{"distance_arcsec": 0.3}],
             }
         )
-        self.assertEqual(host.origin, "LSPSC")
+        self.assertEqual(host.origin, "PS1_DR2")
         self.assertEqual(host.offset, 0.3)
 
     def test_floor_is_below_the_foreground_limit(self):
