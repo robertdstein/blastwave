@@ -1,0 +1,249 @@
+"""
+Tests for the Host model
+"""
+
+# pylint: disable=missing-function-docstring
+
+import unittest
+
+from blastwave.models import Host
+from blastwave.models.host import (
+    MAX_GALACTIC_OFFSET,
+    get_offset,
+    known_galactic,
+)
+
+
+class TestHostFromCrossmatches(unittest.TestCase):
+    """
+    Tests for Host.from_crossmatches
+    """
+
+    def test_none_when_no_crossmatches(self):
+        self.assertIsNone(Host.from_crossmatches(None))
+        self.assertIsNone(Host.from_crossmatches({}))
+
+    def test_none_when_all_catalogs_empty(self):
+        self.assertIsNone(Host.from_crossmatches({"NED": [], "LSPSC": []}))
+
+    def test_position_and_offset_recorded(self):
+        host = Host.from_crossmatches(
+            {
+                "LSPSC": [
+                    {"ra": 150.001, "dec": 20.002, "distance_arcsec": 1.4},
+                ]
+            }
+        )
+        self.assertEqual(host.ra, 150.001)
+        self.assertEqual(host.dec, 20.002)
+        self.assertEqual(host.offset, 1.4)
+        self.assertEqual(host.origin, "LSPSC")
+        self.assertIsNone(host.redshift)
+
+    def test_redshift_recorded_when_present(self):
+        host = Host.from_crossmatches(
+            {
+                "DESI_DR1": [
+                    {
+                        "ra": 150.0,
+                        "dec": 20.0,
+                        "distance_arcsec": 0.8,
+                        "z": 0.05,
+                        "z_unc": 0.001,
+                        "z_tech": "spec",
+                    }
+                ]
+            }
+        )
+        self.assertEqual(host.redshift, 0.05)
+        self.assertEqual(host.redshift_error, 0.001)
+        self.assertEqual(host.redshift_origin, "DESI_DR1_spec")
+
+    def test_catalog_hierarchy_beats_distance(self):
+        # NED outranks DESI_DR1, even though the DESI match is nearer
+        host = Host.from_crossmatches(
+            {
+                "DESI_DR1": [{"distance_arcsec": 0.8}],
+                "NED": [{"distance_arcsec": 2.0}],
+            }
+        )
+        self.assertEqual(host.origin, "NED")
+        self.assertEqual(host.offset, 2.0)
+
+    def test_nearest_match_wins_within_a_catalog(self):
+        host = Host.from_crossmatches(
+            {
+                "NED": [
+                    {"distance_arcsec": 3.0, "z": 0.1},
+                    {"distance_arcsec": 0.4, "z": 0.2},
+                ]
+            }
+        )
+        self.assertEqual(host.offset, 0.4)
+        self.assertEqual(host.redshift, 0.2)
+
+    def test_redshift_origin_without_z_tech(self):
+        host = Host.from_crossmatches({"NED": [{"distance_arcsec": 0.5, "z": 0.1}]})
+        self.assertEqual(host.redshift, 0.1)
+        self.assertEqual(host.redshift_origin, "NED")
+
+    def test_lower_catalog_used_when_higher_is_empty(self):
+        host = Host.from_crossmatches(
+            {
+                "NED": [],
+                "LSPSC": [{"distance_arcsec": 4.0}],
+            }
+        )
+        self.assertEqual(host.origin, "LSPSC")
+
+    def test_match_without_offset_ranked_last(self):
+        host = Host.from_crossmatches(
+            {"NED": [{"z": 0.1}, {"distance_arcsec": 4.0, "z": 0.2}]}
+        )
+        self.assertEqual(host.offset, 4.0)
+        self.assertEqual(host.redshift, 0.2)
+
+    def test_unknown_catalogs_ignored(self):
+        self.assertIsNone(
+            Host.from_crossmatches({"milliquas_v8": [{"distance_arcsec": 1.0}]})
+        )
+
+    def test_missing_position_left_none(self):
+        host = Host.from_crossmatches({"NED": [{"distance_arcsec": 1.0}]})
+        self.assertIsNone(host.ra)
+        self.assertIsNone(host.dec)
+        self.assertEqual(host.offset, 1.0)
+
+
+class TestHostGalacticRejection(unittest.TestCase):
+    """
+    Tests for dropping distant galactic matches in Host.from_crossmatches
+    """
+
+    def test_distant_galactic_dropped(self):
+        self.assertIsNone(
+            Host.from_crossmatches(
+                {"NED": [{"distance_arcsec": 2.5, "z": 0.0, "z_tech": "SPEC"}]}
+            )
+        )
+
+    def test_distant_negative_redshift_dropped(self):
+        self.assertIsNone(
+            Host.from_crossmatches(
+                {"NED": [{"distance_arcsec": 2.5, "z": -0.001, "z_tech": "SPEC"}]}
+            )
+        )
+
+    def test_close_galactic_kept(self):
+        host = Host.from_crossmatches(
+            {"NED": [{"distance_arcsec": 0.3, "z": 0.0, "z_tech": "SPEC"}]}
+        )
+        self.assertEqual(host.origin, "NED")
+        self.assertEqual(host.offset, 0.3)
+        self.assertEqual(host.redshift, 0.0)
+
+    def test_galactic_kept_exactly_at_threshold(self):
+        # the cut is on offset > MAX_GALACTIC_OFFSET, so the boundary is kept
+        host = Host.from_crossmatches(
+            {"NED": [{"distance_arcsec": MAX_GALACTIC_OFFSET, "z": 0.0, "z_tech": "S"}]}
+        )
+        self.assertIsNotNone(host)
+
+    def test_distant_galaxy_kept(self):
+        host = Host.from_crossmatches(
+            {"NED": [{"distance_arcsec": 9.0, "z": 0.05, "z_tech": "SPEC"}]}
+        )
+        self.assertEqual(host.offset, 9.0)
+
+    def test_distant_match_without_redshift_kept(self):
+        host = Host.from_crossmatches({"LSPSC": [{"distance_arcsec": 9.0}]})
+        self.assertEqual(host.offset, 9.0)
+
+    def test_catalog_passed_over_when_all_matches_dropped(self):
+        # NED offers only a distant galactic match, so DESI_DR1 is used
+        host = Host.from_crossmatches(
+            {
+                "NED": [{"distance_arcsec": 1.8, "z": 0.0, "z_tech": "SPEC"}],
+                "DESI_DR1": [{"distance_arcsec": 2.2, "z": 0.06, "z_tech": "SPEC"}],
+            }
+        )
+        self.assertEqual(host.origin, "DESI_DR1")
+
+    def test_distant_galactic_dropped_in_favour_of_nearer_match(self):
+        host = Host.from_crossmatches(
+            {
+                "NED": [
+                    {"distance_arcsec": 1.8, "z": 0.0, "z_tech": "SPEC"},
+                    {"distance_arcsec": 3.0, "z": 0.06, "z_tech": "SPEC"},
+                ]
+            }
+        )
+        self.assertEqual(host.offset, 3.0)
+        self.assertEqual(host.redshift, 0.06)
+
+
+class TestKnownGalactic(unittest.TestCase):
+    """
+    Tests for known_galactic
+    """
+
+    def test_zero_redshift_is_galactic(self):
+        self.assertTrue(known_galactic({"z": 0.0}))
+
+    def test_negative_redshift_is_galactic(self):
+        self.assertTrue(known_galactic({"z": -0.0005}))
+
+    def test_positive_redshift_is_not_galactic(self):
+        self.assertFalse(known_galactic({"z": 0.01}))
+
+    def test_missing_redshift_is_not_galactic(self):
+        self.assertFalse(known_galactic({}))
+        self.assertFalse(known_galactic({"z": None}))
+
+
+class TestGetOffset(unittest.TestCase):
+    """
+    Tests for get_offset
+    """
+
+    def test_reads_distance_arcsec(self):
+        self.assertEqual(get_offset({"distance_arcsec": 1.5}), 1.5)
+
+    def test_infinite_when_absent(self):
+        self.assertEqual(get_offset({}), float("inf"))
+        self.assertEqual(get_offset({"distance_arcsec": None}), float("inf"))
+
+
+class TestHostFlatDict(unittest.TestCase):
+    """
+    Tests for Host.to_flat_dict / from_flat_dict
+    """
+
+    def test_roundtrip(self):
+        host = Host(
+            ra=150.0,
+            dec=20.0,
+            offset=1.2,
+            origin="PS1",
+            redshift=0.1,
+            redshift_error=0.01,
+            redshift_origin="PS1_phot",
+        )
+        self.assertEqual(Host.from_flat_dict(host.to_flat_dict()), host)
+
+    def test_keys_are_prefixed(self):
+        flat = Host(ra=150.0, origin="PS1").to_flat_dict()
+        self.assertEqual(flat["host_ra"], 150.0)
+        self.assertEqual(flat["host_origin"], "PS1")
+        self.assertIn("host_dec", flat)
+
+    def test_empty_host_reads_back_as_none(self):
+        self.assertIsNone(Host.from_flat_dict(Host().to_flat_dict()))
+
+    def test_ignores_unprefixed_and_unknown_keys(self):
+        host = Host.from_flat_dict({"ra": 1.0, "host_ra": 150.0, "host_nonsense": "x"})
+        self.assertEqual(host.ra, 150.0)
+
+
+if __name__ == "__main__":
+    unittest.main()

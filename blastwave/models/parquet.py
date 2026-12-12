@@ -2,6 +2,9 @@
 Script for converting Pydantic models to PyArrow schemas for Parquet serialization
 """
 
+import types
+import typing
+
 import pyarrow as pa
 from pydantic import BaseModel
 
@@ -11,6 +14,22 @@ PYDANTIC_TO_ARROW = {
     str: pa.string(),
     bool: pa.bool_(),
 }
+
+
+def unwrap_optional(annotation: typing.Any) -> typing.Any:
+    """
+    Strip None from an optional annotation, leaving the inner type.
+
+    Non-union annotations (e.g. list[str], Literal[...]) are returned unchanged.
+
+    :param annotation: Type annotation
+    :return: Annotation with None stripped out
+    """
+    if typing.get_origin(annotation) in (typing.Union, types.UnionType):
+        args = [a for a in typing.get_args(annotation) if a is not types.NoneType]
+        if len(args) == 1:
+            return args[0]
+    return annotation
 
 
 def pydantic_to_arrow_schema(
@@ -30,26 +49,19 @@ def pydantic_to_arrow_schema(
         if annotation is None:
             continue
 
-        args = getattr(annotation, "__args__", None)
-        if args:
-            annotation = next(a for a in args if not isinstance(a, type(None)))
+        annotation = unwrap_optional(annotation)
 
         arrow_type = PYDANTIC_TO_ARROW.get(annotation, pa.string())
         fields.append(pa.field(name, arrow_type, nullable=True))
 
     if include_computed:
         for name, computed_field in model.model_computed_fields.items():
-            annotation = computed_field.return_type
+            annotation = unwrap_optional(computed_field.return_type)
 
-            if annotation not in PYDANTIC_TO_ARROW:
-                continue
-
-            args = getattr(annotation, "__args__", None)
-            if args:
-                annotation = next(a for a in args if not isinstance(a, type(None)))
             # Skip derived lists etc
             if annotation not in PYDANTIC_TO_ARROW:
                 continue
+
             fields.append(pa.field(name, PYDANTIC_TO_ARROW[annotation], nullable=True))
 
     return pa.schema(fields)

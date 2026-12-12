@@ -9,6 +9,7 @@ import unittest
 import pyarrow as pa
 
 from blastwave.models import Observation, pydantic_to_arrow_schema
+from blastwave.models.parquet import unwrap_optional
 from blastwave.models.source import Source
 
 
@@ -30,9 +31,9 @@ class TestPydanticToArrowSchema(unittest.TestCase):
         self.assertEqual(schema.field("det_type").type, pa.string())
 
     def test_optional_fields_unwrap_inner_type(self):
-        # Source.offset is `float | None`
+        # Source.source_redshift is `float | None`
         schema = pydantic_to_arrow_schema(Source)
-        self.assertEqual(schema.field("offset").type, pa.float64())
+        self.assertEqual(schema.field("source_redshift").type, pa.float64())
 
     def test_excludes_computed_fields_by_default(self):
         schema = pydantic_to_arrow_schema(Source)
@@ -50,10 +51,52 @@ class TestPydanticToArrowSchema(unittest.TestCase):
         schema = pydantic_to_arrow_schema(Source, include_computed=True)
         self.assertNotIn("filters", schema.names)
 
+    def test_includes_optional_computed_fields(self):
+        # `redshift` is a computed `float | None` field
+        schema = pydantic_to_arrow_schema(Source, include_computed=True)
+        self.assertEqual(schema.field("redshift").type, pa.float64())
+        self.assertEqual(schema.field("redshift_origin").type, pa.string())
+
     def test_all_fields_nullable(self):
         schema = pydantic_to_arrow_schema(Observation)
         for field in schema:
             self.assertTrue(field.nullable)
+
+
+class TestUnwrapOptional(unittest.TestCase):
+    """
+    Tests for unwrap_optional
+    """
+
+    def test_strips_none_from_union(self):
+        self.assertEqual(unwrap_optional(float | None), float)
+        self.assertEqual(unwrap_optional(str | None), str)
+
+    def test_leaves_plain_types_unchanged(self):
+        self.assertEqual(unwrap_optional(float), float)
+
+    def test_leaves_generic_aliases_unchanged(self):
+        # list[str] must not be unwrapped to str, or it would be stored
+        self.assertEqual(unwrap_optional(list[str]), list[str])
+
+    def test_leaves_multi_member_unions_unchanged(self):
+        annotation = int | str | None
+        self.assertEqual(unwrap_optional(annotation), annotation)
+
+
+class TestSourceArrowSchema(unittest.TestCase):
+    """
+    Tests for Source.get_arrow_schema, which flattens the host
+    """
+
+    def test_host_stored_as_flat_columns(self):
+        schema = Source.get_arrow_schema()
+        self.assertNotIn("host", schema.names)
+        self.assertEqual(schema.field("host_ra").type, pa.float64())
+        self.assertEqual(schema.field("host_dec").type, pa.float64())
+        self.assertEqual(schema.field("host_offset").type, pa.float64())
+        self.assertEqual(schema.field("host_origin").type, pa.string())
+        self.assertEqual(schema.field("host_redshift").type, pa.float64())
 
 
 if __name__ == "__main__":
