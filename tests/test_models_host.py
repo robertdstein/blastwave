@@ -9,7 +9,11 @@ import unittest
 from blastwave.models import Host
 from blastwave.models.host import (
     MAX_GALACTIC_OFFSET,
+    MAX_HOST_DIST_KPC,
+    MAX_HOST_OFFSET,
+    MIN_HOST_OFFSET,
     get_offset,
+    is_within_max_offset,
     known_galactic,
 )
 
@@ -243,6 +247,61 @@ class TestHostFlatDict(unittest.TestCase):
     def test_ignores_unprefixed_and_unknown_keys(self):
         host = Host.from_flat_dict({"ra": 1.0, "host_ra": 150.0, "host_nonsense": "x"})
         self.assertEqual(host.ra, 150.0)
+
+
+class TestHostOffsetLimits(unittest.TestCase):
+    """
+    Tests for the separation limits in is_within_max_offset
+    """
+
+    def test_closest_matches_always_count(self):
+        match = {"distance_arcsec": 0.5, "z": 0.0002, "distance_kpc": 500.0}
+        self.assertTrue(is_within_max_offset(match))
+
+    def test_distant_foreground_match_dropped(self):
+        match = {"distance_arcsec": 12.0, "z": 0.0002}
+        self.assertFalse(is_within_max_offset(match))
+
+    def test_nearby_foreground_match_kept(self):
+        match = {"distance_arcsec": MAX_HOST_OFFSET - 0.1, "z": 0.0002}
+        self.assertTrue(is_within_max_offset(match))
+
+    def test_galaxy_beyond_max_projected_separation_dropped(self):
+        match = {
+            "distance_arcsec": 1.5,
+            "z": 0.5,
+            "distance_kpc": MAX_HOST_DIST_KPC + 5.0,
+        }
+        self.assertFalse(is_within_max_offset(match))
+
+    def test_galaxy_within_max_projected_separation_kept(self):
+        match = {"distance_arcsec": 1.5, "z": 0.5, "distance_kpc": 5.0}
+        self.assertTrue(is_within_max_offset(match))
+
+    def test_galaxy_without_projected_separation_kept(self):
+        match = {"distance_arcsec": 9.0, "z": 0.05}
+        self.assertTrue(is_within_max_offset(match))
+
+    def test_match_without_redshift_kept(self):
+        self.assertTrue(is_within_max_offset({"distance_arcsec": 9.0}))
+
+    def test_unmeasured_projected_separation_ignored(self):
+        # the catalogs use -1. where there is no projected separation
+        match = {"distance_arcsec": 9.0, "z": 0.05, "distance_kpc": -1.0}
+        self.assertTrue(is_within_max_offset(match))
+
+    def test_distant_foreground_match_passed_over(self):
+        host = Host.from_crossmatches(
+            {
+                "DESI_DR1": [{"distance_arcsec": 25.0, "z": 0.0002}],
+                "LSPSC": [{"distance_arcsec": 0.3}],
+            }
+        )
+        self.assertEqual(host.origin, "LSPSC")
+        self.assertEqual(host.offset, 0.3)
+
+    def test_floor_is_below_the_foreground_limit(self):
+        self.assertLessEqual(MIN_HOST_OFFSET, MAX_HOST_OFFSET)
 
 
 if __name__ == "__main__":
