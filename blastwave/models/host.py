@@ -138,6 +138,31 @@ def get_redshift(match: dict, catalog: str, spec_only: bool = False) -> dict:
     return {}
 
 
+def get_host_rank(match: dict, redshift: float | None) -> tuple[bool, float]:
+    """
+    Get the key a host candidate is ranked on
+
+    A match within MIN_HOST_OFFSET ranks ahead of every match beyond it, being
+    close enough to be the counterpart whatever its redshift. Past that floor
+    the projected separation decides, so a nearby galaxy at a wide angle
+    outranks a more distant one at a narrow angle. A match with no redshift
+    has none to convert by, so its offset is scaled onto the same range by the
+    limits the two kinds of match are judged against.
+
+    :param match: Crossmatch record
+    :param redshift: Redshift of the match
+    :return: Whether the match is past the floor, and its separation in kpc
+    """
+    offset = get_offset(match)
+
+    if redshift is not None and redshift >= MIN_GALAXY_REDSHIFT:
+        separation = get_projected_distance(redshift, offset)
+    else:
+        separation = offset * MAX_HOST_DIST_KPC / MAX_HOST_OFFSET
+
+    return offset >= MIN_HOST_OFFSET, separation
+
+
 def is_viable_host(match: dict, redshift: float | None) -> bool:
     """
     Check whether a crossmatch can be taken as the host
@@ -161,7 +186,7 @@ def get_host_redshift(crossmatches: dict) -> dict:
 
     Every catalog is checked for a spectroscopic redshift, in order of
     preference, before any of them is used for a photometric one. Within a
-    catalog the nearest match to supply a redshift wins, and a match too far
+    catalog the match of least projected separation wins, and a match too far
     away to be the host is passed over.
 
     :param crossmatches: Dictionary of crossmatches, keyed by catalog
@@ -169,13 +194,17 @@ def get_host_redshift(crossmatches: dict) -> dict:
     """
     for spec_only in (True, False):
         for catalog in HOST_CATALOGS:
-            matches = sorted(crossmatches.get(catalog, []), key=get_offset)
+            candidates = []
 
-            for match in matches:
+            for match in crossmatches.get(catalog, []):
                 fields = get_redshift(match, catalog, spec_only=spec_only)
 
                 if fields and is_viable_host(match, fields["photz"]):
-                    return fields
+                    rank = get_host_rank(match, fields["photz"])
+                    candidates.append((rank, fields))
+
+            if candidates:
+                return min(candidates, key=lambda candidate: candidate[0])[1]
 
     return {}
 
@@ -241,11 +270,12 @@ class Host(BaseModel):
         """
         Build a Host from the first catalog in HOST_CATALOGS with a match.
 
-        Within that catalog the nearest match wins, and gives the position and
-        offset. A match too far away to be the host is dropped first, so a
-        catalog whose matches are all distant is passed over. The redshift is
-        taken from every catalog in turn by `get_host_redshift`, so it need
-        not come from the match that gives the position.
+        Within that catalog the match of least projected separation wins, and
+        gives the position and offset. A match too far away to be the host is
+        dropped first, so a catalog whose matches are all distant is passed
+        over. The redshift is taken from every catalog in turn by
+        `get_host_redshift`, so it need not come from the match that gives the
+        position.
 
         :param crossmatches: Dictionary of crossmatches, keyed by catalog
         :return: Host object, or None if no match survives
@@ -260,12 +290,12 @@ class Host(BaseModel):
                 redshift = get_redshift(match, key).get("photz")
 
                 if is_viable_host(match, redshift):
-                    candidates.append(match)
+                    candidates.append((get_host_rank(match, redshift), match))
 
             if not candidates:
                 continue
 
-            match = min(candidates, key=get_offset)
+            match = min(candidates, key=lambda candidate: candidate[0])[1]
 
             return cls(
                 ra=match.get("ra"),

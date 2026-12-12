@@ -13,6 +13,7 @@ from blastwave.models.host import (
     MAX_HOST_OFFSET,
     MIN_HOST_OFFSET,
     NULL_REDSHIFT,
+    get_host_rank,
     get_offset,
     get_redshift,
     is_within_max_offset,
@@ -430,6 +431,43 @@ class TestHostRedshiftFill(unittest.TestCase):
         self.assertIsNone(host.redshift)
         self.assertIsNone(host.photz)
         self.assertIsNone(host.redshift_origin)
+
+
+class TestHostRanking(unittest.TestCase):
+    """
+    Tests for ranking host candidates by projected separation
+    """
+
+    def test_match_within_the_floor_wins(self):
+        # the near match has no redshift, the far one a very nearby galaxy
+        host = Host.from_crossmatches(
+            {
+                "LSDR10": [
+                    {"distance_arcsec": 0.2},
+                    {"distance_arcsec": 3.0, "z_spec": 0.002},
+                ]
+            }
+        )
+        self.assertEqual(host.offset, 0.2)
+
+    def test_nearby_galaxy_at_a_wide_angle_wins(self):
+        # 28" at z=0.0033 is a smaller separation than 9" at z=0.021
+        host = Host.from_crossmatches(
+            {
+                "NED": [
+                    {"distance_arcsec": 9.0, "z": 0.021, "z_tech": "PHOT"},
+                    {"distance_arcsec": 28.0, "z": 0.0033, "z_tech": "SPEC"},
+                ]
+            }
+        )
+        self.assertEqual(host.offset, 28.0)
+        self.assertEqual(host.redshift, 0.0033)
+
+    def test_floor_beats_a_smaller_projected_separation(self):
+        beyond_floor, _ = get_host_rank({"distance_arcsec": 2.0}, None)
+        within_floor, _ = get_host_rank({"distance_arcsec": 0.5}, None)
+        self.assertTrue(beyond_floor)
+        self.assertFalse(within_floor)
 
 
 if __name__ == "__main__":
