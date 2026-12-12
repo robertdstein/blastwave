@@ -15,7 +15,7 @@ logger = logging.getLogger(__name__)
 HOST_PREFIX = "host_"
 
 # Crossmatch catalogs searched for a host, in order of preference
-HOST_CATALOGS = ["NED", "DESI_DR1", "LSDR10", "PS1_DR2"]
+HOST_CATALOGS = ["NED", "DESI_DR1", "LSDR10", "LSDR9", "PS1_DR2"]
 
 # A galactic match is only taken as a host within this offset, in arcseconds
 MAX_GALACTIC_OFFSET = 1.0
@@ -26,6 +26,7 @@ REDSHIFT_KEYS: dict[str, list[tuple[str, str | None, str | None]]] = {
     "NED": [("z", "z_unc", None)],
     "DESI_DR1": [("z", "zerr", "SPEC")],
     "LSDR10": [("z_spec", None, "SPEC"), ("z_phot_median", "z_phot_std", "PHOT")],
+    "LSDR9": [("z_spec", None, "SPEC"), ("z_phot_median", "z_phot_std", "PHOT")],
     "PS1_DR2": [("strm_z_phot", "strm_z_phot_err", "PHOT")],
 }
 

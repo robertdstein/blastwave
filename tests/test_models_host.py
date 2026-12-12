@@ -345,6 +345,12 @@ class TestHostRedshift(unittest.TestCase):
         self.assertNotIn("redshift", fields)
         self.assertEqual(fields["redshift_origin"], "LSDR10_PHOT")
 
+    def test_lsdr9_read_like_lsdr10(self):
+        match = {"z_spec": NULL_REDSHIFT, "z_phot_median": 0.3, "z_phot_std": 0.01}
+        fields = get_redshift(match, "LSDR9")
+        self.assertEqual(fields["photz"], 0.3)
+        self.assertEqual(fields["redshift_origin"], "LSDR9_PHOT")
+
     def test_lsdr10_photz_dropped_when_imprecise(self):
         match = {"z_spec": NULL_REDSHIFT, "z_phot_median": 0.3, "z_phot_std": 0.2}
         self.assertEqual(get_redshift(match, "LSDR10"), {})
