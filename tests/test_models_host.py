@@ -7,6 +7,7 @@ Tests for the Host model
 import unittest
 
 from blastwave.models import Host
+from blastwave.models.host import MAX_STAR_OFFSET, get_offset, is_star
 
 
 class TestHostFromCrossmatches(unittest.TestCase):
@@ -54,16 +55,50 @@ class TestHostFromCrossmatches(unittest.TestCase):
         self.assertEqual(host.redshift_error, 0.001)
         self.assertEqual(host.redshift_origin, "DESI_DR1_spec")
 
-    def test_catalog_preference_order(self):
-        # NED is preferred over DESI_DR1
+    def test_nearest_match_wins_across_catalogs(self):
         host = Host.from_crossmatches(
             {
                 "DESI_DR1": [{"distance_arcsec": 0.8}],
                 "NED": [{"distance_arcsec": 2.0}],
             }
         )
+        self.assertEqual(host.origin, "DESI_DR1")
+        self.assertEqual(host.offset, 0.8)
+
+    def test_nearest_match_wins_within_a_catalog(self):
+        host = Host.from_crossmatches(
+            {
+                "NED": [
+                    {"distance_arcsec": 3.0, "z": 0.1},
+                    {"distance_arcsec": 0.4, "z": 0.2},
+                ]
+            }
+        )
+        self.assertEqual(host.offset, 0.4)
+        self.assertEqual(host.redshift, 0.2)
+
+    def test_redshift_origin_without_z_tech(self):
+        host = Host.from_crossmatches({"NED": [{"distance_arcsec": 0.5, "z": 0.1}]})
+        self.assertEqual(host.redshift, 0.1)
+        self.assertEqual(host.redshift_origin, "NED")
+
+    def test_catalog_order_breaks_ties(self):
+        host = Host.from_crossmatches(
+            {
+                "LSPSC": [{"distance_arcsec": 1.5}],
+                "NED": [{"distance_arcsec": 1.5}],
+            }
+        )
         self.assertEqual(host.origin, "NED")
-        self.assertEqual(host.offset, 2.0)
+
+    def test_match_without_offset_ranked_last(self):
+        host = Host.from_crossmatches(
+            {
+                "NED": [{"z": 0.1}],
+                "LSPSC": [{"distance_arcsec": 4.0}],
+            }
+        )
+        self.assertEqual(host.origin, "LSPSC")
 
     def test_unknown_catalogs_ignored(self):
         self.assertIsNone(
@@ -75,6 +110,101 @@ class TestHostFromCrossmatches(unittest.TestCase):
         self.assertIsNone(host.ra)
         self.assertIsNone(host.dec)
         self.assertEqual(host.offset, 1.0)
+
+
+class TestHostStarRejection(unittest.TestCase):
+    """
+    Tests for dropping distant stars in Host.from_crossmatches
+    """
+
+    def test_distant_star_dropped(self):
+        self.assertIsNone(
+            Host.from_crossmatches(
+                {"NED": [{"distance_arcsec": 2.5, "z": 0.0, "z_tech": "SPEC"}]}
+            )
+        )
+
+    def test_distant_negative_redshift_dropped(self):
+        self.assertIsNone(
+            Host.from_crossmatches(
+                {"NED": [{"distance_arcsec": 2.5, "z": -0.001, "z_tech": "SPEC"}]}
+            )
+        )
+
+    def test_close_star_kept(self):
+        host = Host.from_crossmatches(
+            {"NED": [{"distance_arcsec": 0.3, "z": 0.0, "z_tech": "SPEC"}]}
+        )
+        self.assertEqual(host.origin, "NED")
+        self.assertEqual(host.offset, 0.3)
+        self.assertEqual(host.redshift, 0.0)
+
+    def test_star_kept_exactly_at_threshold(self):
+        # the cut is on offset > MAX_STAR_OFFSET, so the boundary is kept
+        host = Host.from_crossmatches(
+            {"NED": [{"distance_arcsec": MAX_STAR_OFFSET, "z": 0.0, "z_tech": "S"}]}
+        )
+        self.assertIsNotNone(host)
+
+    def test_distant_galaxy_kept(self):
+        host = Host.from_crossmatches(
+            {"NED": [{"distance_arcsec": 9.0, "z": 0.05, "z_tech": "SPEC"}]}
+        )
+        self.assertEqual(host.offset, 9.0)
+
+    def test_distant_match_without_redshift_kept(self):
+        host = Host.from_crossmatches({"LSPSC": [{"distance_arcsec": 9.0}]})
+        self.assertEqual(host.offset, 9.0)
+
+    def test_nearer_star_loses_to_galaxy_beyond_threshold(self):
+        host = Host.from_crossmatches(
+            {
+                "NED": [{"distance_arcsec": 1.8, "z": 0.0, "z_tech": "SPEC"}],
+                "DESI_DR1": [{"distance_arcsec": 2.2, "z": 0.06, "z_tech": "SPEC"}],
+            }
+        )
+        self.assertEqual(host.origin, "DESI_DR1")
+
+    def test_close_star_beats_more_distant_galaxy(self):
+        host = Host.from_crossmatches(
+            {
+                "NED": [{"distance_arcsec": 0.2, "z": 0.0, "z_tech": "SPEC"}],
+                "DESI_DR1": [{"distance_arcsec": 1.5, "z": 0.06, "z_tech": "SPEC"}],
+            }
+        )
+        self.assertEqual(host.origin, "NED")
+
+
+class TestIsStar(unittest.TestCase):
+    """
+    Tests for is_star
+    """
+
+    def test_zero_redshift_is_a_star(self):
+        self.assertTrue(is_star({"z": 0.0}))
+
+    def test_negative_redshift_is_a_star(self):
+        self.assertTrue(is_star({"z": -0.0005}))
+
+    def test_positive_redshift_is_not_a_star(self):
+        self.assertFalse(is_star({"z": 0.01}))
+
+    def test_missing_redshift_is_not_a_star(self):
+        self.assertFalse(is_star({}))
+        self.assertFalse(is_star({"z": None}))
+
+
+class TestGetOffset(unittest.TestCase):
+    """
+    Tests for get_offset
+    """
+
+    def test_reads_distance_arcsec(self):
+        self.assertEqual(get_offset({"distance_arcsec": 1.5}), 1.5)
+
+    def test_infinite_when_absent(self):
+        self.assertEqual(get_offset({}), float("inf"))
+        self.assertEqual(get_offset({"distance_arcsec": None}), float("inf"))
 
 
 class TestHostFlatDict(unittest.TestCase):
