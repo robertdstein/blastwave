@@ -12,6 +12,7 @@ from blastwave.models.host import (
     MAX_HOST_DIST_KPC,
     MAX_HOST_OFFSET,
     MIN_HOST_OFFSET,
+    NULL_REDSHIFT,
     get_offset,
     get_redshift,
     is_within_max_offset,
@@ -85,11 +86,12 @@ class TestHostFromCrossmatches(unittest.TestCase):
             }
         )
         self.assertEqual(host.offset, 0.4)
-        self.assertEqual(host.redshift, 0.2)
+        self.assertEqual(host.photz, 0.2)
 
     def test_redshift_origin_without_z_tech(self):
         host = Host.from_crossmatches({"NED": [{"distance_arcsec": 0.5, "z": 0.1}]})
-        self.assertEqual(host.redshift, 0.1)
+        self.assertEqual(host.photz, 0.1)
+        self.assertIsNone(host.redshift)
         self.assertEqual(host.redshift_origin, "NED")
 
     def test_lower_catalog_used_when_higher_is_empty(self):
@@ -106,7 +108,7 @@ class TestHostFromCrossmatches(unittest.TestCase):
             {"NED": [{"z": 0.1}, {"distance_arcsec": 4.0, "z": 0.2}]}
         )
         self.assertEqual(host.offset, 4.0)
-        self.assertEqual(host.redshift, 0.2)
+        self.assertEqual(host.photz, 0.2)
 
     def test_unknown_catalogs_ignored(self):
         self.assertIsNone(
@@ -193,17 +195,16 @@ class TestKnownGalactic(unittest.TestCase):
     """
 
     def test_zero_redshift_is_galactic(self):
-        self.assertTrue(known_galactic({"z": 0.0}))
+        self.assertTrue(known_galactic(0.0))
 
     def test_negative_redshift_is_galactic(self):
-        self.assertTrue(known_galactic({"z": -0.0005}))
+        self.assertTrue(known_galactic(-0.0005))
 
     def test_positive_redshift_is_not_galactic(self):
-        self.assertFalse(known_galactic({"z": 0.01}))
+        self.assertFalse(known_galactic(0.01))
 
     def test_missing_redshift_is_not_galactic(self):
-        self.assertFalse(known_galactic({}))
-        self.assertFalse(known_galactic({"z": None}))
+        self.assertFalse(known_galactic(None))
 
 
 class TestGetOffset(unittest.TestCase):
@@ -256,40 +257,39 @@ class TestHostOffsetLimits(unittest.TestCase):
     """
 
     def test_closest_matches_always_count(self):
-        match = {"distance_arcsec": 0.5, "z": 0.0002, "distance_kpc": 500.0}
-        self.assertTrue(is_within_max_offset(match))
+        match = {"distance_arcsec": 0.5, "distance_kpc": 500.0}
+        self.assertTrue(is_within_max_offset(match, 0.0002))
 
     def test_distant_foreground_match_dropped(self):
-        match = {"distance_arcsec": 12.0, "z": 0.0002}
-        self.assertFalse(is_within_max_offset(match))
+        self.assertFalse(is_within_max_offset({"distance_arcsec": 12.0}, 0.0002))
 
     def test_nearby_foreground_match_kept(self):
-        match = {"distance_arcsec": MAX_HOST_OFFSET - 0.1, "z": 0.0002}
-        self.assertTrue(is_within_max_offset(match))
+        match = {"distance_arcsec": MAX_HOST_OFFSET - 0.1}
+        self.assertTrue(is_within_max_offset(match, 0.0002))
 
     def test_galaxy_beyond_max_projected_separation_dropped(self):
         offset = 1.1 * MAX_HOST_DIST_KPC / get_kpc_per_arcsec(0.5)
-        self.assertFalse(is_within_max_offset({"distance_arcsec": offset, "z": 0.5}))
+        self.assertFalse(is_within_max_offset({"distance_arcsec": offset}, 0.5))
 
     def test_galaxy_within_max_projected_separation_kept(self):
         offset = 0.9 * MAX_HOST_DIST_KPC / get_kpc_per_arcsec(0.5)
-        self.assertTrue(is_within_max_offset({"distance_arcsec": offset, "z": 0.5}))
+        self.assertTrue(is_within_max_offset({"distance_arcsec": offset}, 0.5))
 
     def test_distant_galaxy_kept_at_low_redshift(self):
         # 9 arcseconds is under 10 kpc at this redshift
-        self.assertTrue(is_within_max_offset({"distance_arcsec": 9.0, "z": 0.05}))
+        self.assertTrue(is_within_max_offset({"distance_arcsec": 9.0}, 0.05))
 
     def test_same_offset_cut_at_high_redshift(self):
         # the same offset is far further at a higher redshift
-        self.assertFalse(is_within_max_offset({"distance_arcsec": 9.0, "z": 0.5}))
+        self.assertFalse(is_within_max_offset({"distance_arcsec": 9.0}, 0.5))
 
     def test_match_without_redshift_kept(self):
-        self.assertTrue(is_within_max_offset({"distance_arcsec": 9.0}))
+        self.assertTrue(is_within_max_offset({"distance_arcsec": 9.0}, None))
 
     def test_catalog_projected_separation_not_used(self):
         # the catalogs give a linear approximation, so the offset is converted
-        match = {"distance_arcsec": 1.5, "z": 0.5, "distance_kpc": 500.0}
-        self.assertTrue(is_within_max_offset(match))
+        match = {"distance_arcsec": 1.5, "distance_kpc": 500.0}
+        self.assertTrue(is_within_max_offset(match, 0.5))
 
     def test_distant_foreground_match_passed_over(self):
         host = Host.from_crossmatches(
@@ -310,28 +310,69 @@ class TestHostRedshift(unittest.TestCase):
     Tests for reading the redshift of a crossmatch and its uncertainty
     """
 
-    def test_ned_fields_read(self):
+    def test_photometric_redshift_fills_photz_alone(self):
         match = {"z": 0.1, "z_unc": 0.002, "z_tech": "PHOT"}
-        self.assertEqual(get_redshift(match, "NED"), (0.1, 0.002, "NED_PHOT"))
+        self.assertEqual(
+            get_redshift(match, "NED"),
+            {"photz": 0.1, "photz_error": 0.002, "redshift_origin": "NED_PHOT"},
+        )
 
-    def test_desi_fields_read(self):
+    def test_spectroscopic_redshift_fills_both(self):
         match = {"z": 0.1, "zerr": 0.003}
-        self.assertEqual(get_redshift(match, "DESI_DR1"), (0.1, 0.003, "DESI_DR1_SPEC"))
+        self.assertEqual(
+            get_redshift(match, "DESI_DR1"),
+            {
+                "photz": 0.1,
+                "photz_error": 0.003,
+                "redshift_origin": "DESI_DR1_SPEC",
+                "redshift": 0.1,
+                "redshift_error": 0.003,
+            },
+        )
 
-    def test_ps1_redshift_tagged_photometric(self):
-        match = {"strm_z_phot": 0.4, "strm_z_phot_err": 0.05}
-        self.assertEqual(get_redshift(match, "PS1_DR2"), (0.4, 0.05, "PS1_DR2_PHOT"))
+    def test_lsdr10_spec_preferred_over_photz(self):
+        match = {"z_spec": 0.12, "z_phot_median": 0.3, "z_phot_std": 0.01}
+        fields = get_redshift(match, "LSDR10")
+        self.assertEqual(fields["redshift"], 0.12)
+        self.assertEqual(fields["photz"], 0.12)
+        self.assertEqual(fields["redshift_origin"], "LSDR10_SPEC")
 
-    def test_catalog_without_a_redshift_gives_none(self):
+    def test_lsdr10_photz_used_when_precise(self):
+        match = {"z_spec": NULL_REDSHIFT, "z_phot_median": 0.3, "z_phot_std": 0.01}
+        fields = get_redshift(match, "LSDR10")
+        self.assertEqual(fields["photz"], 0.3)
+        self.assertEqual(fields["photz_error"], 0.01)
+        self.assertNotIn("redshift", fields)
+        self.assertEqual(fields["redshift_origin"], "LSDR10_PHOT")
+
+    def test_lsdr10_photz_dropped_when_imprecise(self):
+        match = {"z_spec": NULL_REDSHIFT, "z_phot_median": 0.3, "z_phot_std": 0.2}
+        self.assertEqual(get_redshift(match, "LSDR10"), {})
+
+    def test_null_redshifts_masked(self):
+        match = {"z_spec": NULL_REDSHIFT, "z_phot_median": NULL_REDSHIFT}
+        self.assertEqual(get_redshift(match, "LSDR10"), {})
+
+    def test_ps1_strm_photz_used(self):
+        match = {"strm_z_phot": 0.4, "strm_z_phot_err": 0.01}
+        fields = get_redshift(match, "PS1_DR2")
+        self.assertEqual(fields["photz"], 0.4)
+        self.assertNotIn("redshift", fields)
+        self.assertEqual(fields["redshift_origin"], "PS1_DR2_PHOT")
+
+    def test_ps1_strm_photz_dropped_when_imprecise(self):
+        match = {"strm_z_phot": 0.4, "strm_z_phot_err": 0.3}
+        self.assertEqual(get_redshift(match, "PS1_DR2"), {})
+
+    def test_catalog_without_a_redshift_gives_nothing(self):
         match = {"z": 0.1, "zerr": 0.003}
-        self.assertEqual(get_redshift(match, "LSPSC"), (None, None, None))
+        self.assertEqual(get_redshift(match, "LSPSC"), {})
 
-    def test_missing_uncertainty_is_none(self):
-        self.assertEqual(get_redshift({"z": 0.1}, "NED"), (0.1, None, "NED"))
-
-    def test_zero_uncertainty_kept(self):
-        match = {"z": 0.1, "zerr": 0.0}
-        self.assertEqual(get_redshift(match, "DESI_DR1"), (0.1, 0.0, "DESI_DR1_SPEC"))
+    def test_unlabelled_redshift_fills_photz_alone(self):
+        fields = get_redshift({"z": 0.1}, "NED")
+        self.assertEqual(fields["photz"], 0.1)
+        self.assertIsNone(fields["photz_error"])
+        self.assertNotIn("redshift", fields)
 
     def test_host_takes_desi_uncertainty(self):
         host = Host.from_crossmatches(

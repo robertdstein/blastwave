@@ -15,18 +15,25 @@ logger = logging.getLogger(__name__)
 HOST_PREFIX = "host_"
 
 # Crossmatch catalogs searched for a host, in order of preference
-HOST_CATALOGS = ["NED", "DESI_DR1", "LSPSC", "PS1_DR2"]
+HOST_CATALOGS = ["NED", "DESI_DR1", "LSDR10", "LSPSC", "PS1_DR2"]
 
 # A galactic match is only taken as a host within this offset, in arcseconds
 MAX_GALACTIC_OFFSET = 1.0
 
-# Redshift field of each host catalog, the field giving its uncertainty, and
-# the kind of redshift it provides, where NED labels each match itself
-REDSHIFT_KEYS = {
-    "NED": ("z", "z_unc", None),
-    "DESI_DR1": ("z", "zerr", "SPEC"),
-    "PS1_DR2": ("strm_z_phot", "strm_z_phot_err", "PHOT"),
+# Redshift fields of each host catalog, in order of preference: the redshift,
+# the field giving its uncertainty, and the kind of redshift it is
+REDSHIFT_KEYS: dict[str, list[tuple[str, str | None, str | None]]] = {
+    "NED": [("z", "z_unc", None)],
+    "DESI_DR1": [("z", "zerr", "SPEC")],
+    "LSDR10": [("z_spec", None, "SPEC"), ("z_phot_median", "z_phot_std", "PHOT")],
+    "PS1_DR2": [("strm_z_phot", "strm_z_phot_err", "PHOT")],
 }
+
+# A photometric redshift is only taken where its uncertainty is below this
+MAX_PHOTZ_STD = 0.05
+
+# The Legacy Survey marks a missing redshift with this value
+NULL_REDSHIFT = -99.0
 
 # A match within this offset is always taken as a host, in arcseconds
 MIN_HOST_OFFSET = 1.0
@@ -52,50 +59,92 @@ def get_offset(match: dict) -> float:
     return float(offset) if offset is not None else float("inf")
 
 
-def get_redshift(
-    match: dict, catalog: str
-) -> tuple[float | None, float | None, str | None]:
+def get_redshift_value(match: dict, key: str | None) -> float | None:
     """
-    Get the redshift of a crossmatch, its uncertainty and its origin
+    Get one redshift field of a crossmatch
 
-    Each catalog names both fields differently, and a catalog with no redshift
-    at all has no entry. The origin names the catalog and the kind of redshift,
+    :param match: Crossmatch record
+    :param key: Name of the field, or None where the catalog has no such field
+    :return: Value of the field, or None where it is missing or null
+    """
+    if key is None:
+        return None
+
+    value = match.get(key)
+
+    if value is None or value == NULL_REDSHIFT:
+        return None
+
+    return float(value)
+
+
+def photz_accepted(error: float | None) -> bool:
+    """
+    Check whether a photometric redshift is precise enough to be used
+
+    :param error: Uncertainty on the redshift
+    :return: Boolean for whether the redshift is precise enough
+    """
+    return error is not None and 0.0 < error < MAX_PHOTZ_STD
+
+
+def get_redshift(match: dict, catalog: str) -> dict:
+    """
+    Get the redshift fields of a crossmatch
+
+    Each catalog names its fields differently and gives them in order of
+    preference, so a spectroscopic redshift is taken ahead of a photometric
+    one, and a catalog with no redshift at all has no entry. A photometric
+    redshift is only taken where it is precise enough. A spectroscopic
+    redshift fills `redshift` and `photz` alike, while any other kind fills
+    `photz` alone. The origin names the catalog and the kind of redshift,
     which NED gives per match as `z_tech`.
 
     :param match: Crossmatch record
     :param catalog: Name of the catalog the match comes from
-    :return: Redshift, its uncertainty and its origin, None where there is none
+    :return: Redshift fields of the match, empty where it has no redshift
     """
-    keys = REDSHIFT_KEYS.get(catalog)
+    for redshift_key, error_key, kind in REDSHIFT_KEYS.get(catalog, []):
+        redshift = get_redshift_value(match, redshift_key)
 
-    if keys is None:
-        return None, None, None
+        if redshift is None:
+            continue
 
-    redshift_key, error_key, kind = keys
-    tech = match.get("z_tech") or kind
+        error = get_redshift_value(match, error_key)
 
-    return (
-        match.get(redshift_key),
-        match.get(error_key),
-        f"{catalog}_{tech}" if tech else catalog,
-    )
+        if kind == "PHOT" and not photz_accepted(error):
+            continue
+
+        tech = match.get("z_tech") or kind
+        fields = {
+            "photz": redshift,
+            "photz_error": error,
+            "redshift_origin": f"{catalog}_{tech}" if tech else catalog,
+        }
+
+        if tech is not None and tech.upper() == "SPEC":
+            fields["redshift"] = redshift
+            fields["redshift_error"] = error
+
+        return fields
+
+    return {}
 
 
-def known_galactic(match: dict) -> bool:
+def known_galactic(redshift: float | None) -> bool:
     """
     Check whether a crossmatch is a known galactic object, by its redshift.
 
     A zero or negative redshift is unphysical for a galaxy. A match with no
     redshift at all is unclassified, rather than known to be galactic.
 
-    :param match: Crossmatch record
+    :param redshift: Redshift of the match
     :return: Boolean for whether the match is known to be galactic
     """
-    redshift = match.get("z")
     return redshift is not None and redshift <= 0.0
 
 
-def is_within_max_offset(match: dict) -> bool:
+def is_within_max_offset(match: dict, redshift: float | None) -> bool:
     """
     Check whether a crossmatch is close enough to be taken as a host.
 
@@ -104,14 +153,13 @@ def is_within_max_offset(match: dict) -> bool:
     always count, as does a match with no redshift to judge its distance by.
 
     :param match: Crossmatch record
+    :param redshift: Redshift of the match
     :return: Boolean for whether the match is close enough
     """
     offset = get_offset(match)
 
     if offset < MIN_HOST_OFFSET:
         return True
-
-    redshift = match.get("z")
 
     if redshift is None:
         return True
@@ -133,6 +181,8 @@ class Host(BaseModel):
     origin: str | None = None
     redshift: float | None = None
     redshift_error: float | None = None
+    photz: float | None = None
+    photz_error: float | None = None
     redshift_origin: str | None = None
 
     @classmethod
@@ -153,35 +203,34 @@ class Host(BaseModel):
             return None
 
         for key in HOST_CATALOGS:
-            matches = [
-                match
-                for match in crossmatches.get(key, [])
-                if is_within_max_offset(match)
-                and not (
-                    known_galactic(match) and get_offset(match) > MAX_GALACTIC_OFFSET
-                )
-            ]
+            candidates = []
 
-            if not matches:
+            for match in crossmatches.get(key, []):
+                fields = get_redshift(match, key)
+                redshift = fields.get("photz")
+
+                if not is_within_max_offset(match, redshift):
+                    continue
+
+                if known_galactic(redshift) and get_offset(match) > MAX_GALACTIC_OFFSET:
+                    continue
+
+                candidates.append((match, fields))
+
+            if not candidates:
                 continue
 
-            match = min(matches, key=get_offset)
+            match, fields = min(
+                candidates, key=lambda candidate: get_offset(candidate[0])
+            )
 
-            host = cls(
+            return cls(
                 ra=match.get("ra"),
                 dec=match.get("dec"),
                 offset=match.get("distance_arcsec"),
                 origin=key,
+                **fields,
             )
-
-            redshift, redshift_error, redshift_origin = get_redshift(match, key)
-
-            if redshift is not None:
-                host.redshift = redshift
-                host.redshift_error = redshift_error
-                host.redshift_origin = redshift_origin
-
-            return host
 
         return None
 
