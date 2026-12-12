@@ -382,5 +382,49 @@ class TestHostRedshift(unittest.TestCase):
         self.assertEqual(host.redshift_error, 0.004)
 
 
+class TestHostRedshiftFill(unittest.TestCase):
+    """
+    Tests for filling the host redshift from every catalog in turn
+    """
+
+    def test_spec_in_lower_catalog_beats_photz_in_higher(self):
+        host = Host.from_crossmatches(
+            {
+                "NED": [{"distance_arcsec": 0.4, "z": 0.3, "z_tech": "PHOT"}],
+                "DESI_DR1": [{"distance_arcsec": 0.6, "z": 0.25, "zerr": 0.001}],
+            }
+        )
+        # NED gives the position, DESI_DR1 the spectroscopic redshift
+        self.assertEqual(host.origin, "NED")
+        self.assertEqual(host.offset, 0.4)
+        self.assertEqual(host.redshift, 0.25)
+        self.assertEqual(host.photz, 0.25)
+        self.assertEqual(host.redshift_origin, "DESI_DR1_SPEC")
+
+    def test_photz_used_when_no_catalog_has_a_spec(self):
+        host = Host.from_crossmatches(
+            {
+                "NED": [{"distance_arcsec": 0.4, "z": 0.3, "z_tech": "PHOT"}],
+                "PS1_DR2": [
+                    {
+                        "distance_arcsec": 0.6,
+                        "strm_z_phot": 0.2,
+                        "strm_z_phot_err": 0.01,
+                    }
+                ],
+            }
+        )
+        self.assertIsNone(host.redshift)
+        self.assertEqual(host.photz, 0.3)
+        self.assertEqual(host.redshift_origin, "NED_PHOT")
+
+    def test_no_redshift_in_any_catalog(self):
+        host = Host.from_crossmatches({"PS1_DR2": [{"distance_arcsec": 0.4}]})
+        self.assertEqual(host.offset, 0.4)
+        self.assertIsNone(host.redshift)
+        self.assertIsNone(host.photz)
+        self.assertIsNone(host.redshift_origin)
+
+
 if __name__ == "__main__":
     unittest.main()
