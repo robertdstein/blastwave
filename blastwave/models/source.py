@@ -307,21 +307,12 @@ class Source(BaseModel):
 
         crossmatches = full_data["cross_matches"]
 
-        # ZTF gives distpsnr1 but not the PS1 position, which PS1_DR2 carries
-        ps1_matches = crossmatches.get("PS1_DR2", [])
-        ps1_match = ps1_matches[0] if ps1_matches else {}
-
         return cls(
             objectid=object_id,
             lsstid=lsst_id,
             ztfid=object_id,
             photometry=photometry,
-            host=Host(
-                ra=ps1_match.get("ra"),
-                dec=ps1_match.get("dec"),
-                offset=full_data["candidate"]["distpsnr1"],
-                origin="PS1",
-            ),
+            host=Host.from_crossmatches(crossmatches),
             ra=full_data["candidate"]["ra"],
             dec=full_data["candidate"]["dec"],
             jd=full_data["candidate"]["jd"],

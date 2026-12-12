@@ -207,8 +207,8 @@ class TestSourceFromZtf(unittest.TestCase):
         self.assertEqual(source.objectid, "ZTF26aaonmha")
         self.assertEqual(source.ztfid, "ZTF26aaonmha")
         self.assertEqual(source.lsstid, "313853517419249797")
-        self.assertEqual(source.host.offset, 0.5)
-        self.assertEqual(source.host.origin, "PS1")
+        self.assertEqual(source.host.offset, 0.6)
+        self.assertEqual(source.host.origin, "PS1_DR2")
         self.assertEqual(source.ra, 150.0)
         self.assertEqual(source.dec, 20.0)
         self.assertEqual(len(source.photometry), 2)
@@ -218,20 +218,28 @@ class TestSourceFromZtf(unittest.TestCase):
         source = Source.from_ztf(self.full_data, self.photometry_df)
         self.assertIsNone(source.lsstid)
 
-    def test_host_position_taken_from_ps1_crossmatch(self):
+    def test_host_taken_from_ps1_crossmatch(self):
         source = Source.from_ztf(self.full_data, self.photometry_df)
         self.assertEqual(source.host.ra, 150.004)
         self.assertEqual(source.host.dec, 20.005)
-        # the offset still comes from distpsnr1, not the crossmatch
-        self.assertEqual(source.host.offset, 0.5)
+        self.assertEqual(source.host.offset, 0.6)
+        self.assertEqual(source.host.origin, "PS1_DR2")
 
-    def test_host_position_none_without_ps1_crossmatch(self):
+    def test_host_redshift_taken_from_crossmatch(self):
+        self.full_data["cross_matches"]["DESI_DR1"] = [
+            {"ra": 150.006, "dec": 20.007, "distance_arcsec": 0.8, "z": 0.1}
+        ]
+        source = Source.from_ztf(self.full_data, self.photometry_df)
+        self.assertEqual(source.host.origin, "DESI_DR1")
+        self.assertEqual(source.host.offset, 0.8)
+        self.assertEqual(source.host.redshift, 0.1)
+        self.assertEqual(source.redshift, 0.1)
+        self.assertEqual(source.redshift_origin, "DESI_DR1")
+
+    def test_host_none_without_crossmatches(self):
         self.full_data["cross_matches"] = {"NED": [], "PS1_DR2": []}
         source = Source.from_ztf(self.full_data, self.photometry_df)
-        self.assertIsNone(source.host.ra)
-        self.assertIsNone(source.host.dec)
-        self.assertEqual(source.host.offset, 0.5)
-        self.assertEqual(source.host.origin, "PS1")
+        self.assertIsNone(source.host)
 
 
 class TestSourceFromLsst(unittest.TestCase):

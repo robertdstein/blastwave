@@ -15,6 +15,8 @@ from blastwave.query import (
 from blastwave.utils import (
     get_crossmatch_path,
     get_data_dir,
+    get_kpc_per_arcsec,
     get_photometry_path,
+    get_projected_distance,
     get_source_path,
 )

@@ -8,6 +8,7 @@ import pyarrow as pa
 from pydantic import BaseModel
 
 from blastwave.models.parquet import pydantic_to_arrow_schema
+from blastwave.utils.cosmology import get_projected_distance
 
 logger = logging.getLogger(__name__)
 
@@ -18,6 +19,18 @@ HOST_CATALOGS = ["NED", "DESI_DR1", "LSPSC", "PS1_DR2"]
 
 # A galactic match is only taken as a host within this offset, in arcseconds
 MAX_GALACTIC_OFFSET = 1.0
+
+# A match within this offset is always taken as a host, in arcseconds
+MIN_HOST_OFFSET = 1.0
+
+# A foreground match is only taken as a host within this offset, in arcseconds
+MAX_HOST_OFFSET = 2.0
+
+# A galaxy is only taken as a host within this projected separation, in kpc
+MAX_HOST_DIST_KPC = 20.0
+
+# Redshift above which a match is a galaxy at a cosmological distance
+MIN_GALAXY_REDSHIFT = 0.001
 
 
 def get_offset(match: dict) -> float:
@@ -45,6 +58,33 @@ def known_galactic(match: dict) -> bool:
     return redshift is not None and redshift <= 0.0
 
 
+def is_within_max_offset(match: dict) -> bool:
+    """
+    Check whether a crossmatch is close enough to be taken as a host.
+
+    A foreground match is cut on its angular offset, and a galaxy on the
+    projected separation of that offset at its redshift. The closest matches
+    always count, as does a match with no redshift to judge its distance by.
+
+    :param match: Crossmatch record
+    :return: Boolean for whether the match is close enough
+    """
+    offset = get_offset(match)
+
+    if offset < MIN_HOST_OFFSET:
+        return True
+
+    redshift = match.get("z")
+
+    if redshift is None:
+        return True
+
+    if redshift < MIN_GALAXY_REDSHIFT:
+        return offset < MAX_HOST_OFFSET
+
+    return get_projected_distance(redshift, offset) < MAX_HOST_DIST_KPC
+
+
 class Host(BaseModel):
     """
     Model for the host galaxy associated with a Source
@@ -65,9 +105,9 @@ class Host(BaseModel):
         """
         Build a Host from the first catalog in HOST_CATALOGS with a match.
 
-        Within that catalog the nearest match wins. A known galactic match
-        further than MAX_GALACTIC_OFFSET away is dropped first, so a catalog
-        whose matches are all distant galactic objects is passed over.
+        Within that catalog the nearest match wins. A match too far away to be
+        the host is dropped first, so a catalog whose matches are all distant
+        is passed over.
 
         :param crossmatches: Dictionary of crossmatches, keyed by catalog
         :return: Host object, or None if no match survives
@@ -79,7 +119,8 @@ class Host(BaseModel):
             matches = [
                 match
                 for match in crossmatches.get(key, [])
-                if not (
+                if is_within_max_offset(match)
+                and not (
                     known_galactic(match) and get_offset(match) > MAX_GALACTIC_OFFSET
                 )
             ]
