@@ -19,6 +19,10 @@ from blastwave.utils.photometry import (
     deduplicate_ztf_photometry,
 )
 
+# Radius and cap for the catalogs crossmatched here, matching BOOM's own block
+CROSSMATCH_RADIUS_ARCSEC = 30.0
+CROSSMATCH_LIMIT = 10
+
 parse_map = {
     "ZTF_alerts": deduplicate_ztf_photometry,
     "LSST_alerts": deduplicate_lsst_photometry,
@@ -169,10 +173,13 @@ class AlertClient(BOOMClient, ABC):
 
         for cat in ["NED", "PS1_DR2"]:
             matches = self.cone_search(
-                src_position.ra.deg, src_position.dec.deg, catalog=cat, limit=1
+                src_position.ra.deg,
+                src_position.dec.deg,
+                radius_arcsec=CROSSMATCH_RADIUS_ARCSEC,
+                catalog=cat,
+                limit=CROSSMATCH_LIMIT,
             )
 
-            # Should be zero or 1 for now
             for match in matches:
                 pos = match.pop("coordinates")["radec_geojson"]
                 match_position = SkyCoord(

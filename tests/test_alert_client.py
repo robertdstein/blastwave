@@ -14,6 +14,7 @@ import pandas as pd
 from blastwave.models import Source
 from blastwave.projections import lsst_aux_projection, ztf_aux_projection
 from blastwave.query import LSSTClient, ZTFClient
+from blastwave.query.alert import CROSSMATCH_LIMIT, CROSSMATCH_RADIUS_ARCSEC
 
 
 def ztf_photometry_row(jd, band="g"):
@@ -185,7 +186,7 @@ class TestUpdateCrossmatches(unittest.TestCase):
             "cross_matches": {"": [{"junk": True}], "milliquas_v8": []},
         }
 
-        def fake_cone_search(ra, dec, catalog=None, limit=1):
+        def fake_cone_search(ra, dec, radius_arcsec=1.0, catalog=None, limit=1):
             if catalog == "NED":
                 return [
                     {
@@ -216,7 +217,7 @@ class TestUpdateCrossmatches(unittest.TestCase):
             "cross_matches": {},
         }
 
-        def fake_cone_search(ra, dec, catalog=None, limit=1):
+        def fake_cone_search(ra, dec, radius_arcsec=1.0, catalog=None, limit=1):
             if catalog == "NED":
                 return [
                     {
@@ -238,6 +239,46 @@ class TestUpdateCrossmatches(unittest.TestCase):
         self.assertAlmostEqual(match["ra"], 150.001, places=6)
         self.assertAlmostEqual(match["dec"], 20.002, places=6)
         self.assertGreater(match["distance_arcsec"], 0.0)
+
+    def test_cone_search_uses_the_wide_radius(self):
+        client = ZTFClient()
+        aux_data = {"candidate": {"ra": 150.0, "dec": 20.0}, "cross_matches": {}}
+        calls = []
+
+        def fake_cone_search(ra, dec, radius_arcsec=1.0, catalog=None, limit=1):
+            calls.append((radius_arcsec, limit))
+            return []
+
+        with mock.patch.object(client, "cone_search", side_effect=fake_cone_search):
+            client.update_crossmatches(aux_data)
+
+        self.assertTrue(calls)
+        for radius, limit in calls:
+            self.assertEqual(radius, CROSSMATCH_RADIUS_ARCSEC)
+            self.assertEqual(limit, CROSSMATCH_LIMIT)
+
+    def test_several_matches_are_kept(self):
+        client = ZTFClient()
+        aux_data = {"candidate": {"ra": 150.0, "dec": 20.0}, "cross_matches": {}}
+
+        def fake_cone_search(ra, dec, radius_arcsec=1.0, catalog=None, limit=1):
+            if catalog != "NED":
+                return []
+            return [
+                {
+                    "coordinates": {
+                        "radec_geojson": {"coordinates": [ra - 180.0 + d, dec]}
+                    }
+                }
+                for d in (0.001, 0.004)
+            ]
+
+        with mock.patch.object(client, "cone_search", side_effect=fake_cone_search):
+            res = client.update_crossmatches(aux_data)
+
+        matches = res["cross_matches"]["NED"]
+        self.assertEqual(len(matches), 2)
+        self.assertLess(matches[0]["distance_arcsec"], matches[1]["distance_arcsec"])
 
     def test_missing_cross_matches_key_is_initialised(self):
         client = ZTFClient()
