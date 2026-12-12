@@ -23,8 +23,6 @@ def fake_source(object_id, **kwargs) -> Source:
         jd=2460100.0,
         ra=150.0,
         dec=20.0,
-        offset=None,
-        host_origin=None,
         photometry=[],
     )
 
