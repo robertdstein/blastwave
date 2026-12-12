@@ -44,9 +44,9 @@ class Host(BaseModel):
             return None
 
         for key in HOST_CATALOGS:
-            matches = crossmatches.get(key) or []
+            matches = crossmatches.get(key, [])
 
-            if len(matches) == 0:
+            if not matches:
                 continue
 
             match = matches[0]

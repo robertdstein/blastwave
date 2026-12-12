@@ -308,8 +308,8 @@ class Source(BaseModel):
         crossmatches = full_data["cross_matches"]
 
         # ZTF gives distpsnr1 but not the PS1 position, which PS1_DR2 carries
-        ps1_matches = crossmatches.get("PS1_DR2") or []
-        ps1_match = ps1_matches[0] if len(ps1_matches) > 0 else {}
+        ps1_matches = crossmatches.get("PS1_DR2", [])
+        ps1_match = ps1_matches[0] if ps1_matches else {}
 
         return cls(
             objectid=object_id,
