@@ -56,14 +56,13 @@ class TestHostFromCrossmatches(unittest.TestCase):
                         "distance_arcsec": 0.8,
                         "z": 0.05,
                         "zerr": 0.001,
-                        "z_tech": "spec",
                     }
                 ]
             }
         )
         self.assertEqual(host.redshift, 0.05)
         self.assertEqual(host.redshift_error, 0.001)
-        self.assertEqual(host.redshift_origin, "DESI_DR1_spec")
+        self.assertEqual(host.redshift_origin, "DESI_DR1_SPEC")
 
     def test_catalog_hierarchy_beats_distance(self):
         # NED outranks DESI_DR1, even though the DESI match is nearer
@@ -312,26 +311,27 @@ class TestHostRedshift(unittest.TestCase):
     """
 
     def test_ned_fields_read(self):
-        match = {"z": 0.1, "z_unc": 0.002}
-        self.assertEqual(get_redshift(match, "NED"), (0.1, 0.002))
+        match = {"z": 0.1, "z_unc": 0.002, "z_tech": "PHOT"}
+        self.assertEqual(get_redshift(match, "NED"), (0.1, 0.002, "NED_PHOT"))
 
     def test_desi_fields_read(self):
         match = {"z": 0.1, "zerr": 0.003}
-        self.assertEqual(get_redshift(match, "DESI_DR1"), (0.1, 0.003))
+        self.assertEqual(get_redshift(match, "DESI_DR1"), (0.1, 0.003, "DESI_DR1_SPEC"))
 
-    def test_ps1_fields_read(self):
+    def test_ps1_redshift_tagged_photometric(self):
         match = {"strm_z_phot": 0.4, "strm_z_phot_err": 0.05}
-        self.assertEqual(get_redshift(match, "PS1_DR2"), (0.4, 0.05))
+        self.assertEqual(get_redshift(match, "PS1_DR2"), (0.4, 0.05, "PS1_DR2_PHOT"))
 
     def test_catalog_without_a_redshift_gives_none(self):
         match = {"z": 0.1, "zerr": 0.003}
-        self.assertEqual(get_redshift(match, "LSPSC"), (None, None))
+        self.assertEqual(get_redshift(match, "LSPSC"), (None, None, None))
 
     def test_missing_uncertainty_is_none(self):
-        self.assertEqual(get_redshift({"z": 0.1}, "NED"), (0.1, None))
+        self.assertEqual(get_redshift({"z": 0.1}, "NED"), (0.1, None, "NED"))
 
     def test_zero_uncertainty_kept(self):
-        self.assertEqual(get_redshift({"z": 0.1, "zerr": 0.0}, "DESI_DR1"), (0.1, 0.0))
+        match = {"z": 0.1, "zerr": 0.0}
+        self.assertEqual(get_redshift(match, "DESI_DR1"), (0.1, 0.0, "DESI_DR1_SPEC"))
 
     def test_host_takes_desi_uncertainty(self):
         host = Host.from_crossmatches(

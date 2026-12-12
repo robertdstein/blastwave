@@ -234,7 +234,7 @@ class TestSourceFromZtf(unittest.TestCase):
         self.assertEqual(source.host.offset, 0.8)
         self.assertEqual(source.host.redshift, 0.1)
         self.assertEqual(source.redshift, 0.1)
-        self.assertEqual(source.redshift_origin, "DESI_DR1")
+        self.assertEqual(source.redshift_origin, "DESI_DR1_SPEC")
 
     def test_host_none_without_crossmatches(self):
         self.full_data["cross_matches"] = {"NED": [], "PS1_DR2": []}
@@ -267,7 +267,6 @@ class TestSourceFromLsst(unittest.TestCase):
                         "distance_arcsec": 0.8,
                         "z": 0.05,
                         "zerr": 0.001,
-                        "z_tech": "spec",
                     }
                 ],
                 "LSPSC": [],
@@ -287,11 +286,11 @@ class TestSourceFromLsst(unittest.TestCase):
         self.assertEqual(source.host.origin, "DESI_DR1")
         self.assertEqual(source.host.redshift, 0.05)
         self.assertEqual(source.host.redshift_error, 0.001)
-        self.assertEqual(source.host.redshift_origin, "DESI_DR1_spec")
+        self.assertEqual(source.host.redshift_origin, "DESI_DR1_SPEC")
         # with no source redshift, the host redshift is reported
         self.assertEqual(source.redshift, 0.05)
         self.assertEqual(source.redshift_error, 0.001)
-        self.assertEqual(source.redshift_origin, "DESI_DR1_spec")
+        self.assertEqual(source.redshift_origin, "DESI_DR1_SPEC")
 
     def test_host_position_recorded(self):
         source = Source.from_lsst(self.full_data, self.photometry_df)
