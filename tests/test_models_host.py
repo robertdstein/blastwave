@@ -366,7 +366,7 @@ class TestHostRedshift(unittest.TestCase):
 
     def test_catalog_without_a_redshift_gives_nothing(self):
         match = {"z": 0.1, "zerr": 0.003}
-        self.assertEqual(get_redshift(match, "LSPSC"), {})
+        self.assertEqual(get_redshift(match, "Gaia_DR3"), {})
 
     def test_unlabelled_redshift_fills_photz_alone(self):
         fields = get_redshift({"z": 0.1}, "NED")
