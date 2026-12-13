@@ -125,6 +125,22 @@ class Source(BaseModel):
 
     @computed_field
     @property
+    def photz(self) -> float | None:
+        """
+        Get the redshift `redshift_origin` names, of whichever kind it is
+
+        A spectroscopic redshift fills this as well as `redshift`, as it does
+        for the host, so this is set wherever an origin is.
+
+        :return: Redshift of the source if known, else the photometric
+            redshift of its host
+        """
+        if self.source_redshift is not None:
+            return self.source_redshift
+        return self.host.photz if self.host else None
+
+    @computed_field
+    @property
     def redshift_origin(self) -> str | None:
         """
         Get the origin of the redshift reported by `redshift`

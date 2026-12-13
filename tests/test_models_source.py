@@ -516,6 +516,95 @@ class TestSourceLightcurveAndTrimmedPhotometry(unittest.TestCase):
         self.assertAlmostEqual(trimmed[0].jd, 2460100.0)
 
 
+class TestSourcePhotz(unittest.TestCase):
+    """
+    Tests for the photometric redshift of a source
+    """
+
+    @staticmethod
+    def build(host=None, **kwargs):
+        return Source(
+            objectid="ZTF26acgnaxe",
+            jd=2460100.0,
+            ra=10.0,
+            dec=20.0,
+            photometry=[],
+            host=host,
+            **kwargs,
+        )
+
+    def test_photz_follows_the_host(self):
+        # a host with a photometric redshift only, as ZTF26acgnaxe has
+        source = self.build(
+            host=Host(
+                ra=10.0,
+                dec=20.0,
+                offset=0.59,
+                origin="LSDR10",
+                photz=0.0469,
+                redshift_origin="LSDR10_PHOT",
+            )
+        )
+        self.assertIsNone(source.redshift)
+        self.assertEqual(source.photz, 0.0469)
+        self.assertEqual(source.redshift_origin, "LSDR10_PHOT")
+
+    def test_a_spectroscopic_host_fills_both(self):
+        source = self.build(
+            host=Host(
+                ra=10.0,
+                dec=20.0,
+                offset=0.1,
+                origin="NED",
+                redshift=0.0235,
+                photz=0.0235,
+                redshift_origin="NED_SPEC",
+            )
+        )
+        self.assertEqual(source.redshift, 0.0235)
+        self.assertEqual(source.photz, 0.0235)
+
+    def test_source_redshift_fills_both(self):
+        source = self.build(
+            host=Host(ra=10.0, dec=20.0, offset=0.1, origin="LSDR10", photz=0.105),
+            source_redshift=0.14,
+            source_redshift_origin="TNS",
+        )
+        self.assertEqual(source.redshift, 0.14)
+        self.assertEqual(source.photz, 0.14)
+        self.assertEqual(source.redshift_origin, "TNS")
+
+    def test_no_host_gives_nothing(self):
+        source = self.build()
+        self.assertIsNone(source.photz)
+        self.assertIsNone(source.redshift)
+        self.assertIsNone(source.redshift_origin)
+
+    def test_an_origin_always_comes_with_a_photz(self):
+        for host in [
+            Host(
+                ra=1.0,
+                dec=2.0,
+                offset=0.1,
+                origin="LSDR10",
+                photz=0.05,
+                redshift_origin="LSDR10_PHOT",
+            ),
+            Host(
+                ra=1.0,
+                dec=2.0,
+                offset=0.1,
+                origin="NED",
+                redshift=0.02,
+                photz=0.02,
+                redshift_origin="NED_SPEC",
+            ),
+        ]:
+            source = self.build(host=host)
+            if source.redshift_origin is not None:
+                self.assertIsNotNone(source.photz)
+
+
 class TestTNSFields(unittest.TestCase):
     """
     Tests for the name and redshift taken from TNS
