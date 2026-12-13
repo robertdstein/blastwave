@@ -96,10 +96,11 @@ def get_redshift(match: dict, catalog: str, spec_only: bool = False) -> dict:
     Each catalog names its fields differently and gives them in order of
     preference, so a spectroscopic redshift is taken ahead of a photometric
     one, and a catalog with no redshift at all has no entry. A photometric
-    redshift is only taken where it is precise enough. A spectroscopic
-    redshift fills `redshift` and `photz` alike, while any other kind fills
-    `photz` alone. The origin names the catalog and the kind of redshift,
-    which NED gives per match as `z_tech`.
+    redshift is only taken where it is precise enough, whether the catalog
+    itself is photometric or the match says so. A spectroscopic redshift
+    fills `redshift` and `photz` alike, while any other kind fills `photz`
+    alone. The origin names the catalog and the kind of redshift, which NED
+    gives per match as `z_tech`.
 
     :param match: Crossmatch record
     :param catalog: Name of the catalog the match comes from
@@ -113,12 +114,12 @@ def get_redshift(match: dict, catalog: str, spec_only: bool = False) -> dict:
             continue
 
         error = get_redshift_value(match, error_key)
-
-        if kind == "PHOT" and not photz_accepted(error):
-            continue
-
         tech = match.get("z_tech") or kind
-        spectroscopic = tech is not None and tech.upper() == "SPEC"
+        kinds = {value.upper() for value in (kind, tech) if value is not None}
+        spectroscopic = "SPEC" in kinds
+
+        if not spectroscopic and "PHOT" in kinds and not photz_accepted(error):
+            continue
 
         if spec_only and not spectroscopic:
             continue

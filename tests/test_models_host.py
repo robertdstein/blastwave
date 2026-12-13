@@ -411,7 +411,14 @@ class TestHostRedshiftFill(unittest.TestCase):
     def test_photz_used_when_no_catalog_has_a_spec(self):
         host = Host.from_crossmatches(
             {
-                "NED": [{"distance_arcsec": 0.4, "z": 0.3, "z_tech": "PHOT"}],
+                "NED": [
+                    {
+                        "distance_arcsec": 0.4,
+                        "z": 0.3,
+                        "z_unc": 0.01,
+                        "z_tech": "PHOT",
+                    }
+                ],
                 "PS1_DR2": [
                     {
                         "distance_arcsec": 0.6,
@@ -431,6 +438,60 @@ class TestHostRedshiftFill(unittest.TestCase):
         self.assertIsNone(host.redshift)
         self.assertIsNone(host.photz)
         self.assertIsNone(host.redshift_origin)
+
+
+class TestNEDPhotzGate(unittest.TestCase):
+    """
+    Tests that a NED photometric redshift meets the same quality cut
+    """
+
+    def test_ned_photz_without_an_uncertainty_is_dropped(self):
+        self.assertEqual(
+            get_redshift({"z": 0.3, "z_tech": "PHOT"}, "NED"),
+            {},
+        )
+
+    def test_ned_photz_with_a_wide_uncertainty_is_dropped(self):
+        self.assertEqual(
+            get_redshift({"z": 0.3, "z_unc": 0.2, "z_tech": "PHOT"}, "NED"),
+            {},
+        )
+
+    def test_ned_photz_with_a_tight_uncertainty_is_kept(self):
+        fields = get_redshift({"z": 0.3, "z_unc": 0.01, "z_tech": "PHOT"}, "NED")
+        self.assertEqual(fields["photz"], 0.3)
+        self.assertEqual(fields["redshift_origin"], "NED_PHOT")
+
+    def test_a_spectroscopic_ned_redshift_needs_no_uncertainty(self):
+        fields = get_redshift({"z": 0.3, "z_tech": "SPEC"}, "NED")
+        self.assertEqual(fields["redshift"], 0.3)
+        self.assertIsNone(fields["redshift_error"])
+
+    def test_an_unlabelled_ned_redshift_is_untouched(self):
+        fields = get_redshift({"z": 0.3}, "NED")
+        self.assertEqual(fields["photz"], 0.3)
+        self.assertEqual(fields["redshift_origin"], "NED")
+
+    def test_ned_of_unknown_kind_is_untouched(self):
+        fields = get_redshift({"z": 0.3, "z_tech": "UNKN"}, "NED")
+        self.assertEqual(fields["photz"], 0.3)
+        self.assertEqual(fields["redshift_origin"], "NED_UNKN")
+
+    def test_the_ned_photz_gate_falls_back_to_another_catalog(self):
+        host = Host.from_crossmatches(
+            {
+                "NED": [{"distance_arcsec": 0.4, "z": 0.3, "z_tech": "PHOT"}],
+                "PS1_DR2": [
+                    {
+                        "distance_arcsec": 0.6,
+                        "strm_z_phot": 0.2,
+                        "strm_z_phot_err": 0.01,
+                    }
+                ],
+            }
+        )
+        self.assertEqual(host.photz, 0.2)
+        self.assertEqual(host.redshift_origin, "PS1_DR2_PHOT")
 
 
 class TestHostRanking(unittest.TestCase):
