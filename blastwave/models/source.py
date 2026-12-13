@@ -503,13 +503,19 @@ class Source(BaseModel):
 
     @classmethod
     def from_parquet(
-        cls, object_id: str, base_path: Path | str | None = None
+        cls,
+        object_id: str,
+        base_path: Path | str | None = None,
+        resolve: bool = False,
     ) -> "Source":
         """
         Load a Source object from parquet files.
 
         :param object_id: Object ID
         :param base_path: Base path to parquet files
+        :param resolve: Resolve the host and the TNS fields from the stored
+            crossmatches, rather than taking the columns written at the time,
+            which a later release may resolve differently
         :return: Source object
         """
         meta = pd.read_parquet(get_source_path(object_id, base_path))
@@ -524,10 +530,16 @@ class Source(BaseModel):
         ]
 
         row = meta.iloc[0].to_dict()
+        fields = {k: v for k, v in row.items() if not k.startswith(HOST_PREFIX)}
+        host = Host.from_flat_dict(row)
+
+        if resolve and crossmatches:
+            fields.update(get_tns_fields(crossmatches))
+            host = Host.from_crossmatches(crossmatches)
 
         return cls(
-            **{k: v for k, v in row.items() if not k.startswith(HOST_PREFIX)},
-            host=Host.from_flat_dict(row),
+            **fields,
+            host=host,
             photometry=photometry,
             crossmatches=crossmatches,
         )

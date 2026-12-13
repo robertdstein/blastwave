@@ -445,6 +445,30 @@ class TestSourceParquetRoundtrip(unittest.TestCase):
         self.assertEqual(restored.crossmatches, {"NED": [{"name": "foo"}]})
         self.assertEqual(restored.host, source.host)
 
+    def test_resolve_rebuilds_the_host_from_the_crossmatches(self):
+        # a source cached with a host the current logic would not give
+        rows = [make_obs(jd=2460100.0, magpsf=19.0, band="g")]
+        source = make_source(
+            rows,
+            host=Host(origin="PS1", offset=0.27),
+            crossmatches={
+                "NED": [{"distance_arcsec": 0.36, "z": 0.14, "z_tech": "SPEC"}],
+                "TNS": [{"distance_arcsec": 0.0, "name": "2026ainl"}],
+            },
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            source.to_parquet(base_path=tmp)
+            stored = Source.from_parquet(source.objectid, base_path=tmp)
+            resolved = Source.from_parquet(source.objectid, base_path=tmp, resolve=True)
+
+        self.assertEqual(stored.host.origin, "PS1")
+        self.assertIsNone(stored.redshift)
+        self.assertEqual(resolved.host.origin, "NED")
+        self.assertEqual(resolved.redshift, 0.14)
+        self.assertEqual(resolved.redshift_origin, "NED_SPEC")
+        self.assertEqual(resolved.tns_name, "2026ainl")
+
     def test_roundtrip_without_host(self):
         rows = [make_obs(jd=2460100.0, magpsf=19.0, band="g")]
         source = make_source(rows, host=None)
