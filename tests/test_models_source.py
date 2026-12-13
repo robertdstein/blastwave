@@ -17,6 +17,7 @@ matplotlib.use("Agg")
 from matplotlib import pyplot as plt
 
 from blastwave.models import Host, Observation, Source
+from blastwave.models.source import get_tns_redshift
 from blastwave.utils import get_source_path
 
 
@@ -513,6 +514,50 @@ class TestSourceLightcurveAndTrimmedPhotometry(unittest.TestCase):
         self.assertEqual(len(trimmed), 1)
         self.assertIsInstance(trimmed[0], Observation)
         self.assertAlmostEqual(trimmed[0].jd, 2460100.0)
+
+
+class TestTNSRedshift(unittest.TestCase):
+    """
+    Tests for the source redshift taken from TNS
+    """
+
+    def test_close_match_gives_the_source_redshift(self):
+        fields = get_tns_redshift({"TNS": [{"distance_arcsec": 0.1, "redshift": 0.14}]})
+        self.assertEqual(fields["source_redshift"], 0.14)
+        self.assertEqual(fields["source_redshift_origin"], "TNS")
+
+    def test_distant_match_is_ignored(self):
+        fields = get_tns_redshift({"TNS": [{"distance_arcsec": 1.5, "redshift": 0.14}]})
+        self.assertEqual(fields, {})
+
+    def test_match_without_a_redshift_is_passed_over(self):
+        fields = get_tns_redshift(
+            {
+                "TNS": [
+                    {"distance_arcsec": 0.1, "redshift": None},
+                    {"distance_arcsec": 0.5, "redshift": 0.14},
+                ]
+            }
+        )
+        self.assertEqual(fields["source_redshift"], 0.14)
+
+    def test_no_tns_match(self):
+        self.assertEqual(get_tns_redshift({}), {})
+        self.assertEqual(get_tns_redshift(None), {})
+
+    def test_source_redshift_outranks_the_host(self):
+        source = Source(
+            objectid="ZTF26aceixnb",
+            jd=2460100.0,
+            ra=10.0,
+            dec=20.0,
+            photometry=[],
+            host=Host(ra=10.0, dec=20.0, offset=0.1, origin="LSDR10", photz=0.105),
+            **get_tns_redshift({"TNS": [{"distance_arcsec": 0.0, "redshift": 0.14}]}),
+        )
+        self.assertEqual(source.redshift, 0.14)
+        self.assertEqual(source.redshift_origin, "TNS")
+        self.assertIsNone(source.redshift_error)
 
 
 if __name__ == "__main__":

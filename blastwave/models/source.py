@@ -13,7 +13,7 @@ import pyarrow.parquet as pq
 from matplotlib import pyplot as plt
 from pydantic import BaseModel, computed_field
 
-from blastwave.models.host import HOST_PREFIX, Host
+from blastwave.models.host import HOST_PREFIX, Host, get_offset
 from blastwave.models.observation import Observation
 from blastwave.models.parquet import pydantic_to_arrow_schema
 from blastwave.utils import (
@@ -33,6 +33,31 @@ FID_MAPPING = {
     "z": "-2",
     "y": "-3",
 }
+
+# A TNS match gives the redshift of the source itself within this offset,
+# in arcseconds
+MAX_TNS_OFFSET = 0.8
+
+
+def get_tns_redshift(crossmatches: dict | None) -> dict:
+    """
+    Get the redshift TNS reports for the source itself
+
+    Only a match within MAX_TNS_OFFSET counts, being the transient rather than
+    a neighbour of it. TNS gives no uncertainty, so none is recorded.
+
+    :param crossmatches: Dictionary of crossmatches, keyed by catalog
+    :return: Fields for the source redshift, empty if TNS reports none
+    """
+    for match in sorted((crossmatches or {}).get("TNS", []), key=get_offset):
+        redshift = match.get("redshift")
+
+        if redshift is None or get_offset(match) > MAX_TNS_OFFSET:
+            continue
+
+        return {"source_redshift": float(redshift), "source_redshift_origin": "TNS"}
+
+    return {}
 
 
 class Source(BaseModel):
@@ -283,6 +308,7 @@ class Source(BaseModel):
             dec=full_data["candidate"]["dec"],
             jd=full_data["candidate"]["jd"],
             crossmatches=crossmatches,
+            **get_tns_redshift(crossmatches),
         )
 
     @classmethod
@@ -317,6 +343,7 @@ class Source(BaseModel):
             dec=full_data["candidate"]["dec"],
             jd=full_data["candidate"]["jd"],
             crossmatches=crossmatches,
+            **get_tns_redshift(crossmatches),
         )
 
     def show_lightcurve(self, min_snr: float = 3.0) -> plt.Figure:
