@@ -17,6 +17,7 @@ matplotlib.use("Agg")
 from matplotlib import pyplot as plt
 
 from blastwave.models import Host, Observation, Source
+from blastwave.models.source import get_tns_fields
 from blastwave.utils import get_source_path
 
 
@@ -234,7 +235,7 @@ class TestSourceFromZtf(unittest.TestCase):
         self.assertEqual(source.host.offset, 0.8)
         self.assertEqual(source.host.redshift, 0.1)
         self.assertEqual(source.redshift, 0.1)
-        self.assertEqual(source.redshift_origin, "DESI_DR1")
+        self.assertEqual(source.redshift_origin, "DESI_DR1_SPEC")
 
     def test_host_none_without_crossmatches(self):
         self.full_data["cross_matches"] = {"NED": [], "PS1_DR2": []}
@@ -266,11 +267,9 @@ class TestSourceFromLsst(unittest.TestCase):
                         "dec": 20.007,
                         "distance_arcsec": 0.8,
                         "z": 0.05,
-                        "z_unc": 0.001,
-                        "z_tech": "spec",
+                        "zerr": 0.001,
                     }
                 ],
-                "LSPSC": [],
                 "PS1_DR2": [],
             },
         }
@@ -287,11 +286,11 @@ class TestSourceFromLsst(unittest.TestCase):
         self.assertEqual(source.host.origin, "DESI_DR1")
         self.assertEqual(source.host.redshift, 0.05)
         self.assertEqual(source.host.redshift_error, 0.001)
-        self.assertEqual(source.host.redshift_origin, "DESI_DR1_spec")
+        self.assertEqual(source.host.redshift_origin, "DESI_DR1_SPEC")
         # with no source redshift, the host redshift is reported
         self.assertEqual(source.redshift, 0.05)
         self.assertEqual(source.redshift_error, 0.001)
-        self.assertEqual(source.redshift_origin, "DESI_DR1_spec")
+        self.assertEqual(source.redshift_origin, "DESI_DR1_SPEC")
 
     def test_host_position_recorded(self):
         source = Source.from_lsst(self.full_data, self.photometry_df)
@@ -299,7 +298,7 @@ class TestSourceFromLsst(unittest.TestCase):
         self.assertEqual(source.host.dec, 20.007)
 
     def test_no_crossmatch_leaves_host_none(self):
-        self.full_data["cross_matches"] = {"NED": [], "LSPSC": []}
+        self.full_data["cross_matches"] = {"NED": [], "PS1_DR2": []}
         source = Source.from_lsst(self.full_data, self.photometry_df)
         self.assertIsNone(source.host)
         self.assertIsNone(source.redshift)
@@ -446,6 +445,30 @@ class TestSourceParquetRoundtrip(unittest.TestCase):
         self.assertEqual(restored.crossmatches, {"NED": [{"name": "foo"}]})
         self.assertEqual(restored.host, source.host)
 
+    def test_resolve_rebuilds_the_host_from_the_crossmatches(self):
+        # a source cached with a host the current logic would not give
+        rows = [make_obs(jd=2460100.0, magpsf=19.0, band="g")]
+        source = make_source(
+            rows,
+            host=Host(origin="PS1", offset=0.27),
+            crossmatches={
+                "NED": [{"distance_arcsec": 0.36, "z": 0.14, "z_tech": "SPEC"}],
+                "TNS": [{"distance_arcsec": 0.0, "name": "2026ainl"}],
+            },
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            source.to_parquet(base_path=tmp)
+            stored = Source.from_parquet(source.objectid, base_path=tmp)
+            resolved = Source.from_parquet(source.objectid, base_path=tmp, resolve=True)
+
+        self.assertEqual(stored.host.origin, "PS1")
+        self.assertIsNone(stored.redshift)
+        self.assertEqual(resolved.host.origin, "NED")
+        self.assertEqual(resolved.redshift, 0.14)
+        self.assertEqual(resolved.redshift_origin, "NED_SPEC")
+        self.assertEqual(resolved.tns_name, "2026ainl")
+
     def test_roundtrip_without_host(self):
         rows = [make_obs(jd=2460100.0, magpsf=19.0, band="g")]
         source = make_source(rows, host=None)
@@ -515,6 +538,233 @@ class TestSourceLightcurveAndTrimmedPhotometry(unittest.TestCase):
         self.assertEqual(len(trimmed), 1)
         self.assertIsInstance(trimmed[0], Observation)
         self.assertAlmostEqual(trimmed[0].jd, 2460100.0)
+
+
+class TestSourcePhotz(unittest.TestCase):
+    """
+    Tests for the photometric redshift of a source
+    """
+
+    @staticmethod
+    def build(host=None, **kwargs):
+        return Source(
+            objectid="ZTF26acgnaxe",
+            jd=2460100.0,
+            ra=10.0,
+            dec=20.0,
+            photometry=[],
+            host=host,
+            **kwargs,
+        )
+
+    def test_photz_follows_the_host(self):
+        # a host with a photometric redshift only, as ZTF26acgnaxe has
+        source = self.build(
+            host=Host(
+                ra=10.0,
+                dec=20.0,
+                offset=0.59,
+                origin="LSDR10",
+                photz=0.0469,
+                redshift_origin="LSDR10_PHOT",
+            )
+        )
+        self.assertIsNone(source.redshift)
+        self.assertEqual(source.photz, 0.0469)
+        self.assertEqual(source.redshift_origin, "LSDR10_PHOT")
+
+    def test_photz_error_follows_the_host(self):
+        source = self.build(
+            host=Host(
+                ra=10.0,
+                dec=20.0,
+                offset=0.59,
+                origin="LSDR10",
+                photz=0.0469,
+                photz_error=0.0279,
+                redshift_origin="LSDR10_PHOT",
+            )
+        )
+        self.assertEqual(source.photz_error, 0.0279)
+        self.assertIsNone(source.redshift_error)
+
+    def test_source_redshift_error_wins(self):
+        source = self.build(
+            host=Host(
+                ra=10.0,
+                dec=20.0,
+                offset=0.1,
+                origin="LSDR10",
+                photz=0.105,
+                photz_error=0.0279,
+            ),
+            source_redshift=0.14,
+            source_redshift_error=0.001,
+        )
+        self.assertEqual(source.photz_error, 0.001)
+        self.assertEqual(source.redshift_error, 0.001)
+
+    def test_tns_gives_no_error(self):
+        # TNS reports no uncertainty, so neither field carries one
+        source = self.build(
+            host=Host(
+                ra=10.0,
+                dec=20.0,
+                offset=0.1,
+                origin="LSDR10",
+                photz=0.105,
+                photz_error=0.0279,
+            ),
+            source_redshift=0.14,
+            source_redshift_origin="TNS",
+        )
+        self.assertEqual(source.photz, 0.14)
+        self.assertIsNone(source.photz_error)
+
+    def test_a_spectroscopic_host_fills_both(self):
+        source = self.build(
+            host=Host(
+                ra=10.0,
+                dec=20.0,
+                offset=0.1,
+                origin="NED",
+                redshift=0.0235,
+                photz=0.0235,
+                redshift_origin="NED_SPEC",
+            )
+        )
+        self.assertEqual(source.redshift, 0.0235)
+        self.assertEqual(source.photz, 0.0235)
+
+    def test_source_redshift_fills_both(self):
+        source = self.build(
+            host=Host(ra=10.0, dec=20.0, offset=0.1, origin="LSDR10", photz=0.105),
+            source_redshift=0.14,
+            source_redshift_origin="TNS",
+        )
+        self.assertEqual(source.redshift, 0.14)
+        self.assertEqual(source.photz, 0.14)
+        self.assertEqual(source.redshift_origin, "TNS")
+
+    def test_no_host_gives_nothing(self):
+        source = self.build()
+        self.assertIsNone(source.photz)
+        self.assertIsNone(source.redshift)
+        self.assertIsNone(source.redshift_origin)
+
+    def test_an_origin_always_comes_with_a_photz(self):
+        for host in [
+            Host(
+                ra=1.0,
+                dec=2.0,
+                offset=0.1,
+                origin="LSDR10",
+                photz=0.05,
+                redshift_origin="LSDR10_PHOT",
+            ),
+            Host(
+                ra=1.0,
+                dec=2.0,
+                offset=0.1,
+                origin="NED",
+                redshift=0.02,
+                photz=0.02,
+                redshift_origin="NED_SPEC",
+            ),
+        ]:
+            source = self.build(host=host)
+            if source.redshift_origin is not None:
+                self.assertIsNotNone(source.photz)
+
+
+class TestTNSFields(unittest.TestCase):
+    """
+    Tests for the name and redshift taken from TNS
+    """
+
+    def test_name_drops_the_prefix(self):
+        fields = get_tns_fields(
+            {
+                "TNS": [
+                    {"distance_arcsec": 0.1, "name_prefix": "TDE", "name": "2026ainl"}
+                ]
+            }
+        )
+        self.assertEqual(fields["tns_name"], "2026ainl")
+
+    def test_nearest_match_names_the_source(self):
+        fields = get_tns_fields(
+            {
+                "TNS": [
+                    {"distance_arcsec": 0.5, "name_prefix": "SN", "name": "2026far"},
+                    {"distance_arcsec": 0.1, "name_prefix": "AT", "name": "2026near"},
+                ]
+            }
+        )
+        self.assertEqual(fields["tns_name"], "2026near")
+
+    def test_name_without_a_redshift(self):
+        fields = get_tns_fields(
+            {"TNS": [{"distance_arcsec": 0.1, "name_prefix": "AT", "name": "2026aiuu"}]}
+        )
+        self.assertEqual(fields["tns_name"], "2026aiuu")
+        self.assertNotIn("source_redshift", fields)
+
+    def test_distant_match_names_nothing(self):
+        self.assertEqual(
+            get_tns_fields({"TNS": [{"distance_arcsec": 1.5, "name": "2026amks"}]}),
+            {},
+        )
+
+    def test_name_is_taken_from_the_nearest_but_the_redshift_from_any(self):
+        fields = get_tns_fields(
+            {
+                "TNS": [
+                    {"distance_arcsec": 0.1, "name": "2026near", "redshift": None},
+                    {"distance_arcsec": 0.5, "name": "2026far", "redshift": 0.14},
+                ]
+            }
+        )
+        self.assertEqual(fields["tns_name"], "2026near")
+        self.assertEqual(fields["source_redshift"], 0.14)
+
+    def test_close_match_gives_the_source_redshift(self):
+        fields = get_tns_fields({"TNS": [{"distance_arcsec": 0.1, "redshift": 0.14}]})
+        self.assertEqual(fields["source_redshift"], 0.14)
+        self.assertEqual(fields["source_redshift_origin"], "TNS")
+
+    def test_distant_match_is_ignored(self):
+        fields = get_tns_fields({"TNS": [{"distance_arcsec": 1.5, "redshift": 0.14}]})
+        self.assertEqual(fields, {})
+
+    def test_match_without_a_redshift_is_passed_over(self):
+        fields = get_tns_fields(
+            {
+                "TNS": [
+                    {"distance_arcsec": 0.1, "redshift": None},
+                    {"distance_arcsec": 0.5, "redshift": 0.14},
+                ]
+            }
+        )
+        self.assertEqual(fields["source_redshift"], 0.14)
+
+    def test_no_tns_match(self):
+        self.assertEqual(get_tns_fields({}), {})
+        self.assertEqual(get_tns_fields(None), {})
+
+    def test_source_redshift_outranks_the_host(self):
+        source = Source(
+            objectid="ZTF26aceixnb",
+            jd=2460100.0,
+            ra=10.0,
+            dec=20.0,
+            photometry=[],
+            host=Host(ra=10.0, dec=20.0, offset=0.1, origin="LSDR10", photz=0.105),
+            **get_tns_fields({"TNS": [{"distance_arcsec": 0.0, "redshift": 0.14}]}),
+        )
+        self.assertEqual(source.redshift, 0.14)
+        self.assertEqual(source.redshift_origin, "TNS")
+        self.assertIsNone(source.redshift_error)
 
 
 if __name__ == "__main__":

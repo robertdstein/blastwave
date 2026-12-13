@@ -13,7 +13,7 @@ import pyarrow.parquet as pq
 from matplotlib import pyplot as plt
 from pydantic import BaseModel, computed_field
 
-from blastwave.models.host import HOST_PREFIX, Host
+from blastwave.models.host import HOST_PREFIX, Host, get_offset
 from blastwave.models.observation import Observation
 from blastwave.models.parquet import pydantic_to_arrow_schema
 from blastwave.utils import (
@@ -33,6 +33,51 @@ FID_MAPPING = {
     "z": "-2",
     "y": "-3",
 }
+
+# A TNS match gives the redshift of the source itself within this offset,
+# in arcseconds
+MAX_TNS_OFFSET = 0.8
+
+
+def get_tns_matches(crossmatches: dict | None) -> list[dict]:
+    """
+    Get the TNS matches close enough to be the source itself
+
+    :param crossmatches: Dictionary of crossmatches, keyed by catalog
+    :return: TNS matches within MAX_TNS_OFFSET, nearest first
+    """
+    matches = (crossmatches or {}).get("TNS", [])
+    close = [match for match in matches if get_offset(match) <= MAX_TNS_OFFSET]
+    return sorted(close, key=get_offset)
+
+
+def get_tns_fields(crossmatches: dict | None) -> dict:
+    """
+    Get the TNS name and redshift of the source itself
+
+    The nearest match close enough to be the source gives the name, without
+    the prefix TNS puts in front of it, which goes out of date as an object is
+    classified. The redshift comes from the nearest of those matches to report
+    one, TNS leaving it out for a source it holds no classification for. TNS
+    gives no uncertainty, so none is recorded.
+
+    :param crossmatches: Dictionary of crossmatches, keyed by catalog
+    :return: Fields the TNS match gives, empty if there is no match
+    """
+    matches = get_tns_matches(crossmatches)
+
+    if not matches:
+        return {}
+
+    fields: dict = {"tns_name": matches[0].get("name")}
+
+    for match in matches:
+        if match.get("redshift") is not None:
+            fields["source_redshift"] = float(match["redshift"])
+            fields["source_redshift_origin"] = "TNS"
+            break
+
+    return fields
 
 
 class Source(BaseModel):
@@ -77,6 +122,35 @@ class Source(BaseModel):
         if self.source_redshift is not None:
             return self.source_redshift_error
         return self.host.redshift_error if self.host else None
+
+    @computed_field
+    @property
+    def photz(self) -> float | None:
+        """
+        Get the redshift `redshift_origin` names, of whichever kind it is
+
+        A spectroscopic redshift fills this as well as `redshift`, as it does
+        for the host, so this is set wherever an origin is.
+
+        :return: Redshift of the source if known, else the photometric
+            redshift of its host
+        """
+        if self.source_redshift is not None:
+            return self.source_redshift
+        return self.host.photz if self.host else None
+
+    @computed_field
+    @property
+    def photz_error(self) -> float | None:
+        """
+        Get the error on the redshift reported by `photz`
+
+        :return: Error on the source redshift if known, else that on the
+            photometric redshift of its host
+        """
+        if self.source_redshift is not None:
+            return self.source_redshift_error
+        return self.host.photz_error if self.host else None
 
     @computed_field
     @property
@@ -283,6 +357,7 @@ class Source(BaseModel):
             dec=full_data["candidate"]["dec"],
             jd=full_data["candidate"]["jd"],
             crossmatches=crossmatches,
+            **get_tns_fields(crossmatches),
         )
 
     @classmethod
@@ -317,6 +392,7 @@ class Source(BaseModel):
             dec=full_data["candidate"]["dec"],
             jd=full_data["candidate"]["jd"],
             crossmatches=crossmatches,
+            **get_tns_fields(crossmatches),
         )
 
     def show_lightcurve(self, min_snr: float = 3.0) -> plt.Figure:
@@ -427,13 +503,19 @@ class Source(BaseModel):
 
     @classmethod
     def from_parquet(
-        cls, object_id: str, base_path: Path | str | None = None
+        cls,
+        object_id: str,
+        base_path: Path | str | None = None,
+        resolve: bool = False,
     ) -> "Source":
         """
         Load a Source object from parquet files.
 
         :param object_id: Object ID
         :param base_path: Base path to parquet files
+        :param resolve: Resolve the host and the TNS fields from the stored
+            crossmatches, rather than taking the columns written at the time,
+            which a later release may resolve differently
         :return: Source object
         """
         meta = pd.read_parquet(get_source_path(object_id, base_path))
@@ -448,10 +530,16 @@ class Source(BaseModel):
         ]
 
         row = meta.iloc[0].to_dict()
+        fields = {k: v for k, v in row.items() if not k.startswith(HOST_PREFIX)}
+        host = Host.from_flat_dict(row)
+
+        if resolve and crossmatches:
+            fields.update(get_tns_fields(crossmatches))
+            host = Host.from_crossmatches(crossmatches)
 
         return cls(
-            **{k: v for k, v in row.items() if not k.startswith(HOST_PREFIX)},
-            host=Host.from_flat_dict(row),
+            **fields,
+            host=host,
             photometry=photometry,
             crossmatches=crossmatches,
         )

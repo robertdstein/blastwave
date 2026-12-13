@@ -15,10 +15,23 @@ logger = logging.getLogger(__name__)
 HOST_PREFIX = "host_"
 
 # Crossmatch catalogs searched for a host, in order of preference
-HOST_CATALOGS = ["NED", "DESI_DR1", "LSPSC", "PS1_DR2"]
+HOST_CATALOGS = ["NED", "DESI_DR1", "LSDR10", "LSDR9", "PS1_DR2"]
 
-# A galactic match is only taken as a host within this offset, in arcseconds
-MAX_GALACTIC_OFFSET = 1.0
+# Redshift fields of each host catalog, in order of preference: the redshift,
+# the field giving its uncertainty, and the kind of redshift it is
+REDSHIFT_KEYS: dict[str, list[tuple[str, str | None, str | None]]] = {
+    "NED": [("z", "z_unc", None)],
+    "DESI_DR1": [("z", "zerr", "SPEC")],
+    "LSDR10": [("z_spec", None, "SPEC"), ("z_phot_median", "z_phot_std", "PHOT")],
+    "LSDR9": [("z_spec", None, "SPEC"), ("z_phot_median", "z_phot_std", "PHOT")],
+    "PS1_DR2": [("strm_z_phot", "strm_z_phot_err", "PHOT")],
+}
+
+# A photometric redshift is only taken where its uncertainty is below this
+MAX_PHOTZ_STD = 0.05
+
+# The Legacy Survey marks a missing redshift with this value
+NULL_REDSHIFT = -99.0
 
 # A match within this offset is always taken as a host, in arcseconds
 MIN_HOST_OFFSET = 1.0
@@ -44,45 +57,184 @@ def get_offset(match: dict) -> float:
     return float(offset) if offset is not None else float("inf")
 
 
-def known_galactic(match: dict) -> bool:
+def get_redshift_value(match: dict, key: str | None) -> float | None:
     """
-    Check whether a crossmatch is a known galactic object, by its redshift.
-
-    A zero or negative redshift is unphysical for a galaxy. A match with no
-    redshift at all is unclassified, rather than known to be galactic.
+    Get one redshift field of a crossmatch
 
     :param match: Crossmatch record
-    :return: Boolean for whether the match is known to be galactic
+    :param key: Name of the field, or None where the catalog has no such field
+    :return: Value of the field, or None where it is missing or null
     """
-    redshift = match.get("z")
-    return redshift is not None and redshift <= 0.0
+    if key is None:
+        return None
+
+    value = match.get(key)
+
+    if value is None or value == NULL_REDSHIFT:
+        return None
+
+    return float(value)
 
 
-def is_within_max_offset(match: dict) -> bool:
+def photz_accepted(error: float | None) -> bool:
     """
-    Check whether a crossmatch is close enough to be taken as a host.
+    Check whether a photometric redshift is precise enough to be used
 
-    A foreground match is cut on its angular offset, and a galaxy on the
-    projected separation of that offset at its redshift. The closest matches
-    always count, as does a match with no redshift to judge its distance by.
+    :param error: Uncertainty on the redshift
+    :return: Boolean for whether the redshift is precise enough
+    """
+    return error is not None and 0.0 < error < MAX_PHOTZ_STD
+
+
+def get_redshift(match: dict, catalog: str, spec_only: bool = False) -> dict:
+    """
+    Get the redshift fields of a crossmatch
+
+    Each catalog names its fields differently and gives them in order of
+    preference, so a spectroscopic redshift is taken ahead of a photometric
+    one, and a catalog with no redshift at all has no entry. A photometric
+    redshift is only taken where it is precise enough, whether the catalog
+    itself is photometric or the match says so. A spectroscopic redshift
+    fills `redshift` and `photz` alike, while any other kind fills `photz`
+    alone. The origin names the catalog and the kind of redshift, which NED
+    gives per match as `z_tech`.
 
     :param match: Crossmatch record
-    :return: Boolean for whether the match is close enough
+    :param catalog: Name of the catalog the match comes from
+    :param spec_only: Take only a spectroscopic redshift
+    :return: Redshift fields of the match, empty where it has no redshift
+    """
+    for redshift_key, error_key, kind in REDSHIFT_KEYS.get(catalog, []):
+        redshift = get_redshift_value(match, redshift_key)
+
+        if redshift is None:
+            continue
+
+        error = get_redshift_value(match, error_key)
+        tech = (match.get("z_tech") or kind or "").upper()
+        spectroscopic = tech == "SPEC"
+
+        if tech == "PHOT" and not photz_accepted(error):
+            continue
+
+        if spec_only and not spectroscopic:
+            continue
+
+        fields = {
+            "photz": redshift,
+            "photz_error": error,
+            "redshift_origin": f"{catalog}_{tech}" if tech else catalog,
+        }
+
+        if spectroscopic:
+            fields["redshift"] = redshift
+            fields["redshift_error"] = error
+
+        return fields
+
+    return {}
+
+
+def get_host_rank(match: dict, redshift: float | None) -> tuple[bool, float]:
+    """
+    Get the key a host candidate is ranked on
+
+    A match within MIN_HOST_OFFSET ranks ahead of every match beyond it, being
+    close enough to be the counterpart whatever its redshift. Past that floor
+    the projected separation decides, so a nearby galaxy at a wide angle
+    outranks a more distant one at a narrow angle. A match with no redshift
+    has none to convert by, so its offset is scaled onto the same range by the
+    limits the two kinds of match are judged against.
+
+    :param match: Crossmatch record
+    :param redshift: Redshift of the match
+    :return: Whether the match is past the floor, and its separation in kpc
+    """
+    offset = get_offset(match)
+
+    if redshift is not None and redshift >= MIN_GALAXY_REDSHIFT:
+        separation = get_projected_distance(redshift, offset)
+    else:
+        separation = offset * MAX_HOST_DIST_KPC / MAX_HOST_OFFSET
+
+    return offset >= MIN_HOST_OFFSET, separation
+
+
+def is_viable_host(match: dict, redshift: float | None) -> bool:
+    """
+    Check whether a crossmatch is close enough to be taken as the host
+
+    The closest matches always count, as does a match with no redshift to
+    judge its distance by. A galaxy is cut on the projected separation of its
+    offset at its redshift, and anything in the foreground on the offset
+    itself. A zero or negative redshift is unphysical for a galaxy, so such a
+    match is only the host within the floor that every match passes.
+
+    :param match: Crossmatch record
+    :param redshift: Redshift of the match
+    :return: Boolean for whether the match can be the host
     """
     offset = get_offset(match)
 
     if offset < MIN_HOST_OFFSET:
         return True
 
-    redshift = match.get("z")
-
     if redshift is None:
         return True
 
     if redshift < MIN_GALAXY_REDSHIFT:
-        return offset < MAX_HOST_OFFSET
+        return redshift > 0.0 and offset < MAX_HOST_OFFSET
 
     return get_projected_distance(redshift, offset) < MAX_HOST_DIST_KPC
+
+
+def get_viable_matches(
+    matches: list[dict], catalog: str, spec_only: bool = False
+) -> list[tuple[dict, dict]]:
+    """
+    Get the matches of a catalog that could be the host, best first
+
+    Each match is paired with the redshift fields it gives and ranked by
+    `get_host_rank`, so the first is the one most likely to be the host.
+
+    :param matches: Crossmatch records of one catalog
+    :param catalog: Name of the catalog the matches come from
+    :param spec_only: Take only a spectroscopic redshift
+    :return: Viable matches and their redshift fields, best first
+    """
+    ranked = []
+
+    for match in matches:
+        fields = get_redshift(match, catalog, spec_only=spec_only)
+        redshift = fields.get("photz")
+
+        if is_viable_host(match, redshift):
+            ranked.append((get_host_rank(match, redshift), match, fields))
+
+    return [(match, fields) for _, match, fields in sorted(ranked, key=lambda r: r[0])]
+
+
+def get_host_redshift(crossmatches: dict) -> dict:
+    """
+    Get the redshift fields of a host from all of its crossmatches
+
+    Every catalog is checked for a spectroscopic redshift, in order of
+    preference, before any of them is used for a photometric one. Within a
+    catalog the match most likely to be the host supplies it, so the redshift
+    need not come from the match that gives the position.
+
+    :param crossmatches: Dictionary of crossmatches, keyed by catalog
+    :return: Redshift fields, empty where no catalog supplies one
+    """
+    for spec_only in (True, False):
+        for catalog in HOST_CATALOGS:
+            matches = crossmatches.get(catalog, [])
+
+            for _, fields in get_viable_matches(matches, catalog, spec_only):
+                if fields:
+                    return fields
+
+    return {}
 
 
 class Host(BaseModel):
@@ -96,6 +248,8 @@ class Host(BaseModel):
     origin: str | None = None
     redshift: float | None = None
     redshift_error: float | None = None
+    photz: float | None = None
+    photz_error: float | None = None
     redshift_origin: str | None = None
 
     @classmethod
@@ -105,9 +259,12 @@ class Host(BaseModel):
         """
         Build a Host from the first catalog in HOST_CATALOGS with a match.
 
-        Within that catalog the nearest match wins. A match too far away to be
-        the host is dropped first, so a catalog whose matches are all distant
-        is passed over.
+        Within that catalog the match of least projected separation wins, and
+        gives the position and offset. A match too far away to be the host is
+        dropped first, so a catalog whose matches are all distant is passed
+        over. The redshift is taken from every catalog in turn by
+        `get_host_redshift`, so it need not come from the match that gives the
+        position.
 
         :param crossmatches: Dictionary of crossmatches, keyed by catalog
         :return: Host object, or None if no match survives
@@ -116,34 +273,20 @@ class Host(BaseModel):
             return None
 
         for key in HOST_CATALOGS:
-            matches = [
-                match
-                for match in crossmatches.get(key, [])
-                if is_within_max_offset(match)
-                and not (
-                    known_galactic(match) and get_offset(match) > MAX_GALACTIC_OFFSET
-                )
-            ]
+            viable = get_viable_matches(crossmatches.get(key, []), key)
 
-            if not matches:
+            if not viable:
                 continue
 
-            match = min(matches, key=get_offset)
+            match = viable[0][0]
 
-            host = cls(
+            return cls(
                 ra=match.get("ra"),
                 dec=match.get("dec"),
                 offset=match.get("distance_arcsec"),
                 origin=key,
+                **get_host_redshift(crossmatches),
             )
-
-            if "z" in match:
-                host.redshift = match["z"]
-                host.redshift_error = match.get("z_unc", None)
-                tech = match.get("z_tech")
-                host.redshift_origin = f"{key}_{tech}" if tech else key
-
-            return host
 
         return None
 

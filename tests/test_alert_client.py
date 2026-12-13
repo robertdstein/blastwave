@@ -14,6 +14,7 @@ import pandas as pd
 from blastwave.models import Source
 from blastwave.projections import lsst_aux_projection, ztf_aux_projection
 from blastwave.query import LSSTClient, ZTFClient
+from blastwave.query.alert import CROSSMATCH_LIMIT, CROSSMATCH_RADIUS_ARCSEC
 
 
 def ztf_photometry_row(jd, band="g"):
@@ -185,8 +186,8 @@ class TestUpdateCrossmatches(unittest.TestCase):
             "cross_matches": {"": [{"junk": True}], "milliquas_v8": []},
         }
 
-        def fake_cone_search(ra, dec, catalog=None, limit=1):
-            if catalog == "LSPSC":
+        def fake_cone_search(ra, dec, radius_arcsec=1.0, catalog=None, limit=1):
+            if catalog == "NED":
                 return [
                     {
                         "coordinates": {
@@ -202,12 +203,11 @@ class TestUpdateCrossmatches(unittest.TestCase):
 
         self.assertNotIn("", res["cross_matches"])
         self.assertIn("milliquas_v8", res["cross_matches"])
-        self.assertEqual(len(res["cross_matches"]["LSPSC"]), 1)
+        self.assertEqual(len(res["cross_matches"]["NED"]), 1)
         self.assertAlmostEqual(
-            res["cross_matches"]["LSPSC"][0]["distance_arcsec"], 0.0, places=6
+            res["cross_matches"]["NED"][0]["distance_arcsec"], 0.0, places=6
         )
-        self.assertNotIn("coordinates", res["cross_matches"]["LSPSC"][0])
-        self.assertIn("NED", res["cross_matches"])
+        self.assertNotIn("coordinates", res["cross_matches"]["NED"][0])
         self.assertIn("PS1_DR2", res["cross_matches"])
 
     def test_records_match_position(self):
@@ -217,8 +217,8 @@ class TestUpdateCrossmatches(unittest.TestCase):
             "cross_matches": {},
         }
 
-        def fake_cone_search(ra, dec, catalog=None, limit=1):
-            if catalog == "LSPSC":
+        def fake_cone_search(ra, dec, radius_arcsec=1.0, catalog=None, limit=1):
+            if catalog == "NED":
                 return [
                     {
                         "coordinates": {
@@ -234,18 +234,58 @@ class TestUpdateCrossmatches(unittest.TestCase):
         with mock.patch.object(client, "cone_search", side_effect=fake_cone_search):
             res = client.update_crossmatches(aux_data)
 
-        match = res["cross_matches"]["LSPSC"][0]
+        match = res["cross_matches"]["NED"][0]
         # the geojson position is decoded back into ra/dec, for use as a host
         self.assertAlmostEqual(match["ra"], 150.001, places=6)
         self.assertAlmostEqual(match["dec"], 20.002, places=6)
         self.assertGreater(match["distance_arcsec"], 0.0)
+
+    def test_cone_search_uses_the_wide_radius(self):
+        client = ZTFClient()
+        aux_data = {"candidate": {"ra": 150.0, "dec": 20.0}, "cross_matches": {}}
+        calls = []
+
+        def fake_cone_search(ra, dec, radius_arcsec=1.0, catalog=None, limit=1):
+            calls.append((radius_arcsec, limit))
+            return []
+
+        with mock.patch.object(client, "cone_search", side_effect=fake_cone_search):
+            client.update_crossmatches(aux_data)
+
+        self.assertTrue(calls)
+        for radius, limit in calls:
+            self.assertEqual(radius, CROSSMATCH_RADIUS_ARCSEC)
+            self.assertEqual(limit, CROSSMATCH_LIMIT)
+
+    def test_several_matches_are_kept(self):
+        client = ZTFClient()
+        aux_data = {"candidate": {"ra": 150.0, "dec": 20.0}, "cross_matches": {}}
+
+        def fake_cone_search(ra, dec, radius_arcsec=1.0, catalog=None, limit=1):
+            if catalog != "NED":
+                return []
+            return [
+                {
+                    "coordinates": {
+                        "radec_geojson": {"coordinates": [ra - 180.0 + d, dec]}
+                    }
+                }
+                for d in (0.001, 0.004)
+            ]
+
+        with mock.patch.object(client, "cone_search", side_effect=fake_cone_search):
+            res = client.update_crossmatches(aux_data)
+
+        matches = res["cross_matches"]["NED"]
+        self.assertEqual(len(matches), 2)
+        self.assertLess(matches[0]["distance_arcsec"], matches[1]["distance_arcsec"])
 
     def test_missing_cross_matches_key_is_initialised(self):
         client = ZTFClient()
         aux_data = {"candidate": {"ra": 150.0, "dec": 20.0}}
         with mock.patch.object(client, "cone_search", return_value=[]):
             res = client.update_crossmatches(aux_data)
-        self.assertEqual(res["cross_matches"], {"LSPSC": [], "NED": [], "PS1_DR2": []})
+        self.assertEqual(res["cross_matches"], {"NED": [], "PS1_DR2": []})
 
 
 class TestGetMatchPhotometry(unittest.TestCase):
