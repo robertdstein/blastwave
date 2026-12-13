@@ -17,7 +17,7 @@ matplotlib.use("Agg")
 from matplotlib import pyplot as plt
 
 from blastwave.models import Host, Observation, Source
-from blastwave.models.source import get_tns_redshift
+from blastwave.models.source import get_tns_fields
 from blastwave.utils import get_source_path
 
 
@@ -521,17 +521,59 @@ class TestTNSRedshift(unittest.TestCase):
     Tests for the source redshift taken from TNS
     """
 
+    def test_name_comes_with_its_prefix(self):
+        fields = get_tns_fields(
+            {"TNS": [{"distance_arcsec": 0.1, "name_prefix": "AT", "name": "2026ainl"}]}
+        )
+        self.assertEqual(fields["tns_name"], "AT2026ainl")
+
+    def test_nearest_match_names_the_source(self):
+        fields = get_tns_fields(
+            {
+                "TNS": [
+                    {"distance_arcsec": 0.5, "name_prefix": "SN", "name": "2026far"},
+                    {"distance_arcsec": 0.1, "name_prefix": "AT", "name": "2026near"},
+                ]
+            }
+        )
+        self.assertEqual(fields["tns_name"], "AT2026near")
+
+    def test_name_without_a_redshift(self):
+        fields = get_tns_fields(
+            {"TNS": [{"distance_arcsec": 0.1, "name_prefix": "AT", "name": "2026aiuu"}]}
+        )
+        self.assertEqual(fields["tns_name"], "AT2026aiuu")
+        self.assertNotIn("source_redshift", fields)
+
+    def test_distant_match_names_nothing(self):
+        self.assertEqual(
+            get_tns_fields({"TNS": [{"distance_arcsec": 1.5, "name": "2026amks"}]}),
+            {},
+        )
+
+    def test_name_is_taken_from_the_nearest_but_the_redshift_from_any(self):
+        fields = get_tns_fields(
+            {
+                "TNS": [
+                    {"distance_arcsec": 0.1, "name": "2026near", "redshift": None},
+                    {"distance_arcsec": 0.5, "name": "2026far", "redshift": 0.14},
+                ]
+            }
+        )
+        self.assertEqual(fields["tns_name"], "2026near")
+        self.assertEqual(fields["source_redshift"], 0.14)
+
     def test_close_match_gives_the_source_redshift(self):
-        fields = get_tns_redshift({"TNS": [{"distance_arcsec": 0.1, "redshift": 0.14}]})
+        fields = get_tns_fields({"TNS": [{"distance_arcsec": 0.1, "redshift": 0.14}]})
         self.assertEqual(fields["source_redshift"], 0.14)
         self.assertEqual(fields["source_redshift_origin"], "TNS")
 
     def test_distant_match_is_ignored(self):
-        fields = get_tns_redshift({"TNS": [{"distance_arcsec": 1.5, "redshift": 0.14}]})
+        fields = get_tns_fields({"TNS": [{"distance_arcsec": 1.5, "redshift": 0.14}]})
         self.assertEqual(fields, {})
 
     def test_match_without_a_redshift_is_passed_over(self):
-        fields = get_tns_redshift(
+        fields = get_tns_fields(
             {
                 "TNS": [
                     {"distance_arcsec": 0.1, "redshift": None},
@@ -542,8 +584,8 @@ class TestTNSRedshift(unittest.TestCase):
         self.assertEqual(fields["source_redshift"], 0.14)
 
     def test_no_tns_match(self):
-        self.assertEqual(get_tns_redshift({}), {})
-        self.assertEqual(get_tns_redshift(None), {})
+        self.assertEqual(get_tns_fields({}), {})
+        self.assertEqual(get_tns_fields(None), {})
 
     def test_source_redshift_outranks_the_host(self):
         source = Source(
@@ -553,7 +595,7 @@ class TestTNSRedshift(unittest.TestCase):
             dec=20.0,
             photometry=[],
             host=Host(ra=10.0, dec=20.0, offset=0.1, origin="LSDR10", photz=0.105),
-            **get_tns_redshift({"TNS": [{"distance_arcsec": 0.0, "redshift": 0.14}]}),
+            **get_tns_fields({"TNS": [{"distance_arcsec": 0.0, "redshift": 0.14}]}),
         )
         self.assertEqual(source.redshift, 0.14)
         self.assertEqual(source.redshift_origin, "TNS")

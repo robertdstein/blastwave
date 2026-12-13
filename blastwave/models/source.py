@@ -39,25 +39,59 @@ FID_MAPPING = {
 MAX_TNS_OFFSET = 0.8
 
 
-def get_tns_redshift(crossmatches: dict | None) -> dict:
+def get_tns_matches(crossmatches: dict | None) -> list[dict]:
     """
-    Get the redshift TNS reports for the source itself
-
-    Only a match within MAX_TNS_OFFSET counts, being the transient rather than
-    a neighbour of it. TNS gives no uncertainty, so none is recorded.
+    Get the TNS matches close enough to be the source itself
 
     :param crossmatches: Dictionary of crossmatches, keyed by catalog
-    :return: Fields for the source redshift, empty if TNS reports none
+    :return: TNS matches within MAX_TNS_OFFSET, nearest first
     """
-    for match in sorted((crossmatches or {}).get("TNS", []), key=get_offset):
-        redshift = match.get("redshift")
+    matches = (crossmatches or {}).get("TNS", [])
+    close = [match for match in matches if get_offset(match) <= MAX_TNS_OFFSET]
+    return sorted(close, key=get_offset)
 
-        if redshift is None or get_offset(match) > MAX_TNS_OFFSET:
-            continue
 
-        return {"source_redshift": float(redshift), "source_redshift_origin": "TNS"}
+def get_tns_name(match: dict) -> str | None:
+    """
+    Get the full designation of a TNS match, its prefix and name together
 
-    return {}
+    :param match: TNS crossmatch record
+    :return: Designation of the match, or None if TNS gives no name
+    """
+    name = match.get("name")
+
+    if name is None:
+        return None
+
+    return f"{match.get('name_prefix') or ''}{name}"
+
+
+def get_tns_fields(crossmatches: dict | None) -> dict:
+    """
+    Get the TNS name and redshift of the source itself
+
+    The nearest match close enough to be the source gives the name. The
+    redshift comes from the nearest of those matches to report one, TNS
+    leaving it out for a source it holds no classification for. TNS gives no
+    uncertainty, so none is recorded.
+
+    :param crossmatches: Dictionary of crossmatches, keyed by catalog
+    :return: Fields the TNS match gives, empty if there is no match
+    """
+    matches = get_tns_matches(crossmatches)
+
+    if not matches:
+        return {}
+
+    fields: dict = {"tns_name": get_tns_name(matches[0])}
+
+    for match in matches:
+        if match.get("redshift") is not None:
+            fields["source_redshift"] = float(match["redshift"])
+            fields["source_redshift_origin"] = "TNS"
+            break
+
+    return fields
 
 
 class Source(BaseModel):
@@ -308,7 +342,7 @@ class Source(BaseModel):
             dec=full_data["candidate"]["dec"],
             jd=full_data["candidate"]["jd"],
             crossmatches=crossmatches,
-            **get_tns_redshift(crossmatches),
+            **get_tns_fields(crossmatches),
         )
 
     @classmethod
@@ -343,7 +377,7 @@ class Source(BaseModel):
             dec=full_data["candidate"]["dec"],
             jd=full_data["candidate"]["jd"],
             crossmatches=crossmatches,
-            **get_tns_redshift(crossmatches),
+            **get_tns_fields(crossmatches),
         )
 
     def show_lightcurve(self, min_snr: float = 3.0) -> plt.Figure:
