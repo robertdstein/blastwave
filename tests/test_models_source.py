@@ -516,16 +516,20 @@ class TestSourceLightcurveAndTrimmedPhotometry(unittest.TestCase):
         self.assertAlmostEqual(trimmed[0].jd, 2460100.0)
 
 
-class TestTNSRedshift(unittest.TestCase):
+class TestTNSFields(unittest.TestCase):
     """
-    Tests for the source redshift taken from TNS
+    Tests for the name and redshift taken from TNS
     """
 
-    def test_name_comes_with_its_prefix(self):
+    def test_name_drops_the_prefix(self):
         fields = get_tns_fields(
-            {"TNS": [{"distance_arcsec": 0.1, "name_prefix": "AT", "name": "2026ainl"}]}
+            {
+                "TNS": [
+                    {"distance_arcsec": 0.1, "name_prefix": "TDE", "name": "2026ainl"}
+                ]
+            }
         )
-        self.assertEqual(fields["tns_name"], "AT2026ainl")
+        self.assertEqual(fields["tns_name"], "2026ainl")
 
     def test_nearest_match_names_the_source(self):
         fields = get_tns_fields(
@@ -536,13 +540,13 @@ class TestTNSRedshift(unittest.TestCase):
                 ]
             }
         )
-        self.assertEqual(fields["tns_name"], "AT2026near")
+        self.assertEqual(fields["tns_name"], "2026near")
 
     def test_name_without_a_redshift(self):
         fields = get_tns_fields(
             {"TNS": [{"distance_arcsec": 0.1, "name_prefix": "AT", "name": "2026aiuu"}]}
         )
-        self.assertEqual(fields["tns_name"], "AT2026aiuu")
+        self.assertEqual(fields["tns_name"], "2026aiuu")
         self.assertNotIn("source_redshift", fields)
 
     def test_distant_match_names_nothing(self):

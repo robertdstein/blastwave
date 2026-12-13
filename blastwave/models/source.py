@@ -51,29 +51,15 @@ def get_tns_matches(crossmatches: dict | None) -> list[dict]:
     return sorted(close, key=get_offset)
 
 
-def get_tns_name(match: dict) -> str | None:
-    """
-    Get the full designation of a TNS match, its prefix and name together
-
-    :param match: TNS crossmatch record
-    :return: Designation of the match, or None if TNS gives no name
-    """
-    name = match.get("name")
-
-    if name is None:
-        return None
-
-    return f"{match.get('name_prefix') or ''}{name}"
-
-
 def get_tns_fields(crossmatches: dict | None) -> dict:
     """
     Get the TNS name and redshift of the source itself
 
-    The nearest match close enough to be the source gives the name. The
-    redshift comes from the nearest of those matches to report one, TNS
-    leaving it out for a source it holds no classification for. TNS gives no
-    uncertainty, so none is recorded.
+    The nearest match close enough to be the source gives the name, without
+    the prefix TNS puts in front of it, which goes out of date as an object is
+    classified. The redshift comes from the nearest of those matches to report
+    one, TNS leaving it out for a source it holds no classification for. TNS
+    gives no uncertainty, so none is recorded.
 
     :param crossmatches: Dictionary of crossmatches, keyed by catalog
     :return: Fields the TNS match gives, empty if there is no match
@@ -83,7 +69,7 @@ def get_tns_fields(crossmatches: dict | None) -> dict:
     if not matches:
         return {}
 
-    fields: dict = {"tns_name": get_tns_name(matches[0])}
+    fields: dict = {"tns_name": matches[0].get("name")}
 
     for match in matches:
         if match.get("redshift") is not None:
