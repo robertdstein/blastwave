@@ -8,7 +8,6 @@ import unittest
 
 from blastwave.models import Host
 from blastwave.models.host import (
-    MAX_GALACTIC_OFFSET,
     MAX_HOST_DIST_KPC,
     MAX_HOST_OFFSET,
     MIN_HOST_OFFSET,
@@ -16,8 +15,7 @@ from blastwave.models.host import (
     get_host_rank,
     get_offset,
     get_redshift,
-    is_within_max_offset,
-    known_galactic,
+    is_viable_host,
 )
 from blastwave.utils.cosmology import get_kpc_per_arcsec
 
@@ -150,12 +148,34 @@ class TestHostGalacticRejection(unittest.TestCase):
         self.assertEqual(host.offset, 0.3)
         self.assertEqual(host.redshift, 0.0)
 
-    def test_galactic_kept_exactly_at_threshold(self):
-        # the cut is on offset > MAX_GALACTIC_OFFSET, so the boundary is kept
+    def test_galactic_kept_inside_the_floor(self):
         host = Host.from_crossmatches(
-            {"NED": [{"distance_arcsec": MAX_GALACTIC_OFFSET, "z": 0.0, "z_tech": "S"}]}
+            {
+                "NED": [
+                    {
+                        "distance_arcsec": MIN_HOST_OFFSET - 0.01,
+                        "z": 0.0,
+                        "z_tech": "SPEC",
+                    }
+                ]
+            }
         )
         self.assertIsNotNone(host)
+
+    def test_galactic_dropped_outside_the_floor(self):
+        self.assertIsNone(
+            Host.from_crossmatches(
+                {
+                    "NED": [
+                        {
+                            "distance_arcsec": MIN_HOST_OFFSET + 0.01,
+                            "z": 0.0,
+                            "z_tech": "SPEC",
+                        }
+                    ]
+                }
+            )
+        )
 
     def test_distant_galaxy_kept(self):
         host = Host.from_crossmatches(
@@ -190,22 +210,24 @@ class TestHostGalacticRejection(unittest.TestCase):
         self.assertEqual(host.redshift, 0.06)
 
 
-class TestKnownGalactic(unittest.TestCase):
+class TestGalacticViability(unittest.TestCase):
     """
-    Tests for known_galactic
+    Tests that an unphysical redshift is only a host within the floor
     """
 
-    def test_zero_redshift_is_galactic(self):
-        self.assertTrue(known_galactic(0.0))
+    def test_zero_redshift_only_counts_within_the_floor(self):
+        self.assertTrue(is_viable_host({"distance_arcsec": 0.5}, 0.0))
+        self.assertFalse(is_viable_host({"distance_arcsec": 1.5}, 0.0))
 
-    def test_negative_redshift_is_galactic(self):
-        self.assertTrue(known_galactic(-0.0005))
+    def test_negative_redshift_only_counts_within_the_floor(self):
+        self.assertTrue(is_viable_host({"distance_arcsec": 0.5}, -0.0005))
+        self.assertFalse(is_viable_host({"distance_arcsec": 1.5}, -0.0005))
 
-    def test_positive_redshift_is_not_galactic(self):
-        self.assertFalse(known_galactic(0.01))
+    def test_a_foreground_redshift_reaches_further(self):
+        self.assertTrue(is_viable_host({"distance_arcsec": 1.5}, 0.0005))
 
     def test_missing_redshift_is_not_galactic(self):
-        self.assertFalse(known_galactic(None))
+        self.assertTrue(is_viable_host({"distance_arcsec": 1.5}, None))
 
 
 class TestGetOffset(unittest.TestCase):
@@ -254,43 +276,43 @@ class TestHostFlatDict(unittest.TestCase):
 
 class TestHostOffsetLimits(unittest.TestCase):
     """
-    Tests for the separation limits in is_within_max_offset
+    Tests for the separation limits in is_viable_host
     """
 
     def test_closest_matches_always_count(self):
         match = {"distance_arcsec": 0.5, "distance_kpc": 500.0}
-        self.assertTrue(is_within_max_offset(match, 0.0002))
+        self.assertTrue(is_viable_host(match, 0.0002))
 
     def test_distant_foreground_match_dropped(self):
-        self.assertFalse(is_within_max_offset({"distance_arcsec": 12.0}, 0.0002))
+        self.assertFalse(is_viable_host({"distance_arcsec": 12.0}, 0.0002))
 
     def test_nearby_foreground_match_kept(self):
         match = {"distance_arcsec": MAX_HOST_OFFSET - 0.1}
-        self.assertTrue(is_within_max_offset(match, 0.0002))
+        self.assertTrue(is_viable_host(match, 0.0002))
 
     def test_galaxy_beyond_max_projected_separation_dropped(self):
         offset = 1.1 * MAX_HOST_DIST_KPC / get_kpc_per_arcsec(0.5)
-        self.assertFalse(is_within_max_offset({"distance_arcsec": offset}, 0.5))
+        self.assertFalse(is_viable_host({"distance_arcsec": offset}, 0.5))
 
     def test_galaxy_within_max_projected_separation_kept(self):
         offset = 0.9 * MAX_HOST_DIST_KPC / get_kpc_per_arcsec(0.5)
-        self.assertTrue(is_within_max_offset({"distance_arcsec": offset}, 0.5))
+        self.assertTrue(is_viable_host({"distance_arcsec": offset}, 0.5))
 
     def test_distant_galaxy_kept_at_low_redshift(self):
         # 9 arcseconds is under 10 kpc at this redshift
-        self.assertTrue(is_within_max_offset({"distance_arcsec": 9.0}, 0.05))
+        self.assertTrue(is_viable_host({"distance_arcsec": 9.0}, 0.05))
 
     def test_same_offset_cut_at_high_redshift(self):
         # the same offset is far further at a higher redshift
-        self.assertFalse(is_within_max_offset({"distance_arcsec": 9.0}, 0.5))
+        self.assertFalse(is_viable_host({"distance_arcsec": 9.0}, 0.5))
 
     def test_match_without_redshift_kept(self):
-        self.assertTrue(is_within_max_offset({"distance_arcsec": 9.0}, None))
+        self.assertTrue(is_viable_host({"distance_arcsec": 9.0}, None))
 
     def test_catalog_projected_separation_not_used(self):
         # the catalogs give a linear approximation, so the offset is converted
         match = {"distance_arcsec": 1.5, "distance_kpc": 500.0}
-        self.assertTrue(is_within_max_offset(match, 0.5))
+        self.assertTrue(is_viable_host(match, 0.5))
 
     def test_distant_foreground_match_passed_over(self):
         host = Host.from_crossmatches(
