@@ -141,6 +141,19 @@ class Source(BaseModel):
 
     @computed_field
     @property
+    def photz_error(self) -> float | None:
+        """
+        Get the error on the redshift reported by `photz`
+
+        :return: Error on the source redshift if known, else that on the
+            photometric redshift of its host
+        """
+        if self.source_redshift is not None:
+            return self.source_redshift_error
+        return self.host.photz_error if self.host else None
+
+    @computed_field
+    @property
     def redshift_origin(self) -> str | None:
         """
         Get the origin of the redshift reported by `redshift`

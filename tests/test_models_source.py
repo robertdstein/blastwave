@@ -549,6 +549,54 @@ class TestSourcePhotz(unittest.TestCase):
         self.assertEqual(source.photz, 0.0469)
         self.assertEqual(source.redshift_origin, "LSDR10_PHOT")
 
+    def test_photz_error_follows_the_host(self):
+        source = self.build(
+            host=Host(
+                ra=10.0,
+                dec=20.0,
+                offset=0.59,
+                origin="LSDR10",
+                photz=0.0469,
+                photz_error=0.0279,
+                redshift_origin="LSDR10_PHOT",
+            )
+        )
+        self.assertEqual(source.photz_error, 0.0279)
+        self.assertIsNone(source.redshift_error)
+
+    def test_source_redshift_error_wins(self):
+        source = self.build(
+            host=Host(
+                ra=10.0,
+                dec=20.0,
+                offset=0.1,
+                origin="LSDR10",
+                photz=0.105,
+                photz_error=0.0279,
+            ),
+            source_redshift=0.14,
+            source_redshift_error=0.001,
+        )
+        self.assertEqual(source.photz_error, 0.001)
+        self.assertEqual(source.redshift_error, 0.001)
+
+    def test_tns_gives_no_error(self):
+        # TNS reports no uncertainty, so neither field carries one
+        source = self.build(
+            host=Host(
+                ra=10.0,
+                dec=20.0,
+                offset=0.1,
+                origin="LSDR10",
+                photz=0.105,
+                photz_error=0.0279,
+            ),
+            source_redshift=0.14,
+            source_redshift_origin="TNS",
+        )
+        self.assertEqual(source.photz, 0.14)
+        self.assertIsNone(source.photz_error)
+
     def test_a_spectroscopic_host_fills_both(self):
         source = self.build(
             host=Host(
